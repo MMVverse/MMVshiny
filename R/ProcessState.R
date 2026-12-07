@@ -612,6 +612,23 @@ ProcessDefaultChangedEvent <- function(s, id) {
   } 
 }
 
+# After a change of the limits the validated value can differ from what the GUI field shows
+# (e.g. clamped to the new MAX): update the displayed value, so that the field and the model agree
+# (and a user entry equal to the stale displayed value is not ignored by ProcessGuiInputEvent()).
+RefreshDisplayedIfChanged <- function(s, id, validated) {
+  type <- GetType(s, id)
+  shown <- shiny::isolate(GetDisplayed(s, id))
+  v <- validated
+  attributes(v) <- NULL
+  if(type == "numeric input") {
+    v <- round(v, GetDecDigits(s, id))
+  }
+  if(length(shown) == 0 || !identical(as.vector(shown), as.vector(v))) {
+    SetDisplayed(s, id, validated)
+  }
+  invisible(NULL)
+}
+
 #' Validate the current value of an input parameter after its MIN has changed and
 #' update the info icon
 #' 
@@ -633,6 +650,7 @@ ProcessMinChangedEvent <- function(s, id) {
   
   s%>%SetEvent(id, "MIN")
   validated <- s%>%Validate(id, "MIN")
+  s%>%RefreshDisplayedIfChanged(id, validated)
   s%>%SetInfoIcon(id)
   s%>%SetEvent(id, currentEvent)
   
@@ -661,6 +679,7 @@ ProcessMaxChangedEvent <- function(s, id) {
   currentEvent <- s%>%GetEvent(id)
   s%>%SetEvent(id, "MAX")
   validated <- s%>%Validate(id, "MAX")
+  s%>%RefreshDisplayedIfChanged(id, validated)
   s%>%SetInfoIcon(id)
   # Restore the current event
   s%>%SetEvent(id, currentEvent)

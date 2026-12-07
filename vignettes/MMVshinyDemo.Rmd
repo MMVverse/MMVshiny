@@ -471,10 +471,10 @@ here `FollowUpDays` keeps following `TreatmentDays` after the upload, instead of
 had in the report. The returned table says for each row whether it was applied, skipped, ignored or rejected,
 which is useful for a message to the user.
 
-One limitation to be aware of: when the *limits* of an input change because another input changed (for
-example the `MAX` of `Supply_days` after the treatment duration is shortened), the value is re-validated and
-the status icon updated, but the value shown in the field is not refreshed. Prefer default expressions where a value should follow
-another input.
+When the *limits* of an input change because another input changed (for example the `MAX` of `Supply_days`
+after the treatment duration is shortened), the value is re-validated according to its `OUTOFBOUNDS` policy and
+the value shown in the field is refreshed, as well as the status icon. Use a default expression, rather than a
+limit, where a value should *follow* another input.
 
 ## Step 4: Run the demo app
 
