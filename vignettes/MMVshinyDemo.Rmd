@@ -472,6 +472,12 @@ here `FollowUpDays` keeps following `TreatmentDays` after the upload, instead of
 had in the report. The returned table says for each row whether it was applied, skipped, ignored or rejected,
 which is useful for a message to the user.
 
+When several reports are uploaded one after the other, each table replaces the previous one: inputs that the
+new table does not apply (those with the source "Default value", or missing) return to their default, and a
+value that a limit depending on another row of the table would have clamped is applied again after the other
+rows, so that the result does not depend on the order of the rows. Use `revertOthers = FALSE` to keep the
+values of the earlier report instead.
+
 When the *limits* of an input change because another input changed (for example the `MAX` of `Supply_days`
 after the treatment duration is shortened), the value is re-validated according to its `OUTOFBOUNDS` policy and
 the value shown in the field is refreshed, as well as the status icon. Use a default expression, rather than a

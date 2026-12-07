@@ -11,7 +11,8 @@ SetReportInputs(
   valueCol = "Value",
   sourceCol = "Source",
   applySources = c("User input", "Report input"),
-  flagSynchronous = TRUE
+  flagSynchronous = TRUE,
+  revertOthers = TRUE
 )
 }
 \arguments{
@@ -30,6 +31,10 @@ depends on. Default: \code{c("User input", "Report input")}.}
 
 \item{flagSynchronous}{logical; whether each input is validated, displayed and its info icon updated
 right away (see \code{\link{SetReportInput}}). Default \code{TRUE}.}
+
+\item{revertOthers}{logical; whether the inputs of \code{state} that no row applies (rows with another
+source, in particular "Default value", rows that are rejected or missing from the table) are set back to
+their default value. Default \code{TRUE}: the table replaces the values of an earlier upload.}
 }
 \value{
 invisibly, a data.frame with one row per row of \code{table} with a non-missing label and the columns
@@ -47,8 +52,16 @@ generated after the upload has the same sources) and the value goes through the 
 the input (MIN, MAX, OUTOFBOUNDS), exactly as if it had been typed. Values are converted according to
 the type of the input; a value that cannot be converted is rejected. Rows whose label matches no input of
 \code{state} (e.g. the rows of other tables of the same sheet) are ignored. An error while applying a
-row rejects that row only. The inputs are applied in the order of the rows; if the limits of an input
-depend on another input, the limits are re-evaluated by the generated observers.
+row rejects that row only.
+
+Consecutive uploads: with \code{revertOthers = TRUE} the inputs that are not applied by the table (e.g. one
+that was set by the previous report and has the source "Default value" in this one) return to their
+default, so that after the call the state depends on this table only. If the limits of an input depend on
+another input of the table (e.g. a lower threshold that must stay below an upper one), a value rejected or
+clamped by the limits in force when it was applied is applied again after the other rows, until nothing
+changes (with \code{flagSynchronous = TRUE}), so that the result does not depend on the order of the rows
+or on the values of the previous report. A value that stays outside its limits is clamped as when typed,
+and says so in the \code{note} of the result.
 
 This function should be called within a reactive context (e.g. an observer processing the upload).
 }

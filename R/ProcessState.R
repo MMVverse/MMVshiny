@@ -1486,6 +1486,9 @@ SetReportInput <- function(state, id, value, flagSynchronous = getOption("MMVshi
 #' depends on. Default: \code{c("User input", "Report input")}.
 #' @param flagSynchronous logical; whether each input is validated, displayed and its info icon updated
 #' right away (see \code{\link{SetReportInput}}). Default \code{TRUE}.
+#' @param revertOthers logical; whether the inputs of \code{state} that no row applies (rows with another
+#' source, in particular "Default value", rows that are rejected or missing from the table) are set back to
+#' their default value. Default \code{TRUE}: the table replaces the values of an earlier upload.
 #'
 #' @details
 #' For each applied row, the source of the input becomes the source of the row (so that a report
@@ -1493,8 +1496,16 @@ SetReportInput <- function(state, id, value, flagSynchronous = getOption("MMVshi
 #' the input (MIN, MAX, OUTOFBOUNDS), exactly as if it had been typed. Values are converted according to
 #' the type of the input; a value that cannot be converted is rejected. Rows whose label matches no input of
 #' \code{state} (e.g. the rows of other tables of the same sheet) are ignored. An error while applying a
-#' row rejects that row only. The inputs are applied in the order of the rows; if the limits of an input
-#' depend on another input, the limits are re-evaluated by the generated observers.
+#' row rejects that row only.
+#'
+#' Consecutive uploads: with \code{revertOthers = TRUE} the inputs that are not applied by the table (e.g. one
+#' that was set by the previous report and has the source "Default value" in this one) return to their
+#' default, so that after the call the state depends on this table only. If the limits of an input depend on
+#' another input of the table (e.g. a lower threshold that must stay below an upper one), a value rejected or
+#' clamped by the limits in force when it was applied is applied again after the other rows, until nothing
+#' changes (with \code{flagSynchronous = TRUE}), so that the result does not depend on the order of the rows
+#' or on the values of the previous report. A value that stays outside its limits is clamped as when typed,
+#' and says so in the \code{note} of the result.
 #'
 #' This function should be called within a reactive context (e.g. an observer processing the upload).
 #'
@@ -1514,7 +1525,8 @@ SetReportInput <- function(state, id, value, flagSynchronous = getOption("MMVshi
 #' shiny::isolate(SetReportInputs(state, tbl, flagSynchronous = FALSE))
 #' @export
 SetReportInputs <- function(state, table, labelCol = "Parameter", valueCol = "Value", sourceCol = "Source",
-                            applySources = c("User input", "Report input"), flagSynchronous = TRUE) {
+                            applySources = c("User input", "Report input"), flagSynchronous = TRUE,
+                            revertOthers = TRUE) {
   table <- as.data.frame(table, stringsAsFactors = FALSE)
   if(!all(c(labelCol, valueCol) %in% names(table))) {
     stop("SetReportInputs: table must have the columns ", labelCol, " and ", valueCol, ".")
@@ -1526,6 +1538,8 @@ SetReportInputs <- function(state, table, labelCol = "Parameter", valueCol = "Va
   res <- data.frame(label = labels[rows], id = NA_character_, status = "ignored", note = NA_character_,
                     stringsAsFactors = FALSE)
 
+  # Plan: the rows to apply, with their converted values
+  plan <- list()
   for(k in seq_along(rows)) {
     i <- rows[k]
     ids <- spec[REPORTLABEL == labels[i] & TYPE %in% inputTypes, ID]
@@ -1561,22 +1575,81 @@ SetReportInputs <- function(state, table, labelCol = "Parameter", valueCol = "Va
       res$note[k] <- paste0("value '", raw, "' is missing or not a valid ", type)
       next
     }
+    plan[[length(plan) + 1L]] <- list(k = k, id = id, source = source, value = value)
+  }
 
-    err <- tryCatch({
-      SetStatus(state, id, reportSource = source)
-      SetEvent(state, id, "REPORT")
-      SetReportInput(state, id, value, flagSynchronous = flagSynchronous)
+  # Inputs that no row applies go back to their default, so that the table replaces the values of an
+  # earlier upload instead of mixing with them (a row with source "Default value" means "the default").
+  if(isTRUE(revertOthers)) {
+    planned <- vapply(plan, function(p) p$id, character(1))
+    for(id in setdiff(spec[TYPE %in% inputTypes, ID], planned)) {
+      if(!identical(GetSource(state, id), "Default value")) {
+        RevertToDefault(state, id)
+      }
+    }
+  }
+
+  apply1 <- function(p) {
+    tryCatch({
+      SetStatus(state, p$id, reportSource = p$source)
+      SetEvent(state, p$id, "REPORT")
+      SetReportInput(state, p$id, p$value, flagSynchronous = flagSynchronous)
       NULL
     }, error = function(e) conditionMessage(e))
+  }
+  same <- function(p) {
+    now <- shiny::isolate(Get(state, p$id))
+    attributes(now) <- NULL
+    isTRUE(all.equal(now, p$value, tolerance = 1e-9))
+  }
+
+  for(p in plan) {
+    err <- apply1(p)
+    res$id[p$k] <- p$id
     if(is.null(err)) {
-      res$status[k] <- "applied"
+      res$status[p$k] <- "applied"
     } else {
-      res$status[k] <- "rejected"
-      res$note[k] <- err
+      res$status[p$k] <- "rejected"
+      res$note[p$k] <- err
+    }
+  }
+
+  # Limits can depend on other inputs of the table (e.g. a lower threshold below an upper one): a value
+  # validated against the limits of the previous report is applied again until nothing changes, so that
+  # the result does not depend on the order of the rows. Needs the synchronous validation.
+  if(isTRUE(flagSynchronous)) {
+    applied <- Filter(function(p) res$status[p$k] == "applied", plan)
+    previous <- NULL
+    for(pass in seq_along(applied)) {
+      pending <- Filter(function(p) !same(p), applied)
+      current <- vapply(pending, function(p) as.character(shiny::isolate(Get(state, p$id))), character(1))
+      if(length(pending) == 0 || identical(current, previous)) {
+        break
+      }
+      previous <- current
+      for(p in pending) {
+        apply1(p)
+      }
+    }
+    for(p in applied) {
+      if(!same(p)) {
+        res$note[p$k] <- paste0("value ", p$value, " was changed by the validation to ",
+                                shiny::isolate(Get(state, p$id)))
+      }
     }
   }
 
   invisible(res)
+}
+
+# Set an input back to its default value (source "Default value"), as after a change of its default.
+RevertToDefault <- function(state, id) {
+  SetEvent(state, id, "DEFAULT")
+  validated <- Validate(state, id, "DEFAULT")
+  SetDisplayed(state, id, validated)
+  SetInfoIcon(state, id)
+  SetEvent(state, id, NA_character_)
+  invisible(validated)
 }
 
 #' Get the reset count for an input parameter id in state

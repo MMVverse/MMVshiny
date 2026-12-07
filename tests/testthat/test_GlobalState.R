@@ -145,6 +145,51 @@ test_that("SetReportInputs applies user inputs, skips defaults and reports what 
   })
 })
 
+test_that("consecutive uploads: the second report replaces the first, whatever the order of the rows", {
+  gspec <- global_spec()
+  mk <- function(vals, src) data.frame(
+    Parameter = c("Oral coverage period", "LAI coverage period", "Green up to", "Red from"),
+    Value = vals, Source = src, stringsAsFactors = FALSE)
+  t1 <- mk(c(10, 50, 100, 500), "User input")
+  t2 <- mk(c(28, 28, 700, 900), c("Default value", "Default value", "User input", "User input"))
+  testServer(function(input, output, session) {
+    global <- InitState(gspec, stateId = "stateGlobalTest",
+                        scriptsToSource = observer_scripts(gspec, c("resetCount", "default", "min", "max")))
+  }, {
+    session$flushReact()
+    SetReportInputs(global, t1); session$flushReact()
+    expect_equal(c(Get(global, "O"), Get(global, "L"), Get(global, "Gr"), Get(global, "Rd")), c(10, 50, 100, 500))
+
+    res <- SetReportInputs(global, t2); session$flushReact()
+    # inputs with source "Default value" in the second report are back to their defaults ...
+    expect_equal(Get(global, "O"), 28)
+    expect_equal(GetSource(global, "O"), "Default value")
+    expect_equal(Get(global, "L"), 28)               # ... and L follows O again
+    expect_equal(GetSource(global, "L"), "Default value")
+    expect_equal(GetDisplayed(global, "L"), 28)
+    # Gr = 700 was above the limit (Rd - 1 = 499) of the first report when it was applied
+    expect_equal(Get(global, "Gr"), 700)
+    expect_equal(Get(global, "Rd"), 900)
+    expect_true(all(res$status[3:4] == "applied"))
+
+    # an input missing from the table is reverted too
+    res <- SetReportInputs(global, mk(c(5, NA, 800, 600), "User input")[c(1, 3, 4), ]); session$flushReact()
+    expect_equal(Get(global, "O"), 5)
+    expect_equal(Get(global, "L"), 5)
+    expect_equal(GetSource(global, "L"), "Default value")
+    # an inconsistent table (Green up to > Red from): one of them yields, the thresholds stay ordered, and the
+    # result says so
+    expect_lt(Get(global, "Gr"), Get(global, "Rd"))
+    expect_true(any(grepl("changed by the validation", res$note)))
+
+    # revertOthers = FALSE keeps the earlier values
+    SetReportInputs(global, mk(c(7, 7, 100, 500), c("User input", "Default value", "User input", "User input")),
+                    revertOthers = FALSE); session$flushReact()
+    expect_equal(Get(global, "O"), 7)
+    expect_equal(Get(global, "L"), 7)   # L is at its default, which follows O
+  })
+})
+
 test_that("SetReportInputs without a Source column applies every matching row; bad table is an error", {
   gspec <- global_spec()
   testServer(function(input, output, session) {
