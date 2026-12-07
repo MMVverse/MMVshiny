@@ -189,8 +189,8 @@ NextStateId <- function() {
 #' MIN, MINNOTE, MAX, MAXNOTE; see \code{\link{LoadStateSpecification}}) and, as \code{globalState}, in the
 #' \code{scriptsToSource}. The expressions are reactive, so a default, a limit or a note follows the global
 #' input. It is an error to create a state from a spec using \code{GetGlobal()} without \code{globalState}.
-#' \code{\link{BuildStateSnapshot}} builds no snapshot for such a spec (the snapshot would depend on the
-#' values of the global state), so \code{seed = TRUE} initialises the state the live way.
+#' With \code{seed = TRUE} the snapshot is built against the given global state and cached per set of
+#' global values (see \code{\link{BuildStateSnapshot}}), so seeding works for such states too.
 #'
 #' @section Seeded states:
 #' With \code{seed = TRUE} the new state is not initialised by running the reset, default, min and
@@ -397,7 +397,8 @@ InitState <- function(spec, stateId = "<auto>", listObjects = NULL, FLAG_ignoreN
     snapshot <- if(inherits(seed, "MMVshinyStateSnapshot")) {
       seed
     } else {
-      BuildStateSnapshot(spec, listObjects = listObjects, scriptsToSource = scriptsToSource)
+      BuildStateSnapshot(spec, listObjects = listObjects, scriptsToSource = scriptsToSource,
+                         globalState = globalState)
     }
     if(!is.null(snapshot) && setequal(names(snapshot$validated), shiny::isolate(names(state$event)))) {
       SeedState(state, snapshot)

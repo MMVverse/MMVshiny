@@ -161,19 +161,64 @@ test_that("SetReportInputs without a Source column applies every matching row; b
   })
 })
 
-test_that("a spec using GetGlobal needs a globalState and gets no snapshot", {
+test_that("a spec using GetGlobal needs a globalState; without one there is no snapshot", {
   cspec <- compound_spec()
   expect_error(InitState(cspec, stateId = "stateCpd"), "no globalState")
-  ClearStateSnapshotCache()
-  expect_message(snap <- BuildStateSnapshot(cspec), "GetGlobal")
+  ClearStateSnapshotCache(disk = FALSE)
+  expect_message(snap <- BuildStateSnapshot(cspec), "no globalState was passed")
   expect_null(snap)
-  gspec <- global_spec()
+})
+
+test_that("snapshots (seed = TRUE) work for specs using GetGlobal, per set of global values (#41)", {
+  oldOpt <- options(MMVshiny.snapshotCacheDir = FALSE)
+  on.exit(options(oldOpt), add = TRUE)
+  ClearStateSnapshotCache(disk = FALSE)
+  gspec <- global_spec(); cspec <- compound_spec()
+  gscripts <- observer_scripts(gspec, c("resetCount", "default", "min", "max"))
+  cscripts <- GenerateScriptCreatingObservers(cspec, stateObjectName = "MYSTATE",
+                observerTypes = c("resetCount", "default", "max"), seedable = TRUE,
+                filename = tempfile(fileext = ".R"))
   testServer(function(input, output, session) {
-    global <- InitState(gspec, stateId = "stateGlobalTest")
-    cpd <- InitState(cspec, stateId = "stateCpd", globalState = global, seed = TRUE)
+    global <- InitState(gspec, stateId = "stateGlobalTest", scriptsToSource = gscripts)
   }, {
     session$flushReact()
-    expect_false(cpd$seeded)
+    mk <- function(id, seed) InitState(cspec, stateId = id, globalState = global,
+                                       scriptsToSource = cscripts, seed = seed)
+    live <- mk("live1", FALSE)
+    session$flushReact()
+
+    snap <- BuildStateSnapshot(cspec, scriptsToSource = cscripts, globalState = global)
+    expect_s3_class(snap, "MMVshinyStateSnapshot")
+    expect_identical(BuildStateSnapshot(cspec, scriptsToSource = cscripts, globalState = global), snap)  # cached
+
+    seeded <- mk("seeded1", TRUE)
+    expect_true(seeded$seeded)
+    session$flushReact()
+    for(id in c("A", "B")) {
+      expect_equal(Get(seeded, id), Get(live, id))
+      expect_equal(GetDisplayed(seeded, id), GetDisplayed(live, id))
+      expect_equal(GetSource(seeded, id), GetSource(live, id))
+    }
+    expect_equal(Get(seeded, "B"), 56)
+
+    # other global values: another snapshot (another key), and the values follow the global input
+    ProcessGuiInputEvent(global, input = NULL, id = "O", inputValue = 10)
+    session$flushReact()
+    snap2 <- BuildStateSnapshot(cspec, scriptsToSource = cscripts, globalState = global)
+    expect_false(identical(snap2, snap))
+    seeded2 <- mk("seeded2", TRUE)
+    expect_true(seeded2$seeded)
+    session$flushReact()
+    expect_equal(Get(seeded2, "B"), 20)
+    expect_equal(GetMax(seeded2, "B"), 100)
+
+    # a global change between seeding and the first flush: the guarded observers re-run
+    seeded3 <- mk("seeded3", TRUE)
+    ProcessGuiInputEvent(global, input = NULL, id = "O", inputValue = 5)
+    session$flushReact()
+    expect_equal(Get(seeded3, "B"), 10)
+    expect_equal(GetDisplayed(seeded3, "B"), 10)
+    expect_equal(GetSource(seeded3, "B"), "Default value")
   })
 })
 

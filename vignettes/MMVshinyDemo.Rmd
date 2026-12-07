@@ -446,9 +446,10 @@ Two things to keep in mind:
 - **GUI ids.** The GUI element of an input has the id `<stateId>_<ID>`, or just `<ID>` with
   `prefixGuiId = ""` as in the demo. In the second case the IDs of the global sheet must differ from those
   of the first sheet.
-- **Snapshots.** `BuildStateSnapshot()` (and so `InitState(seed = TRUE)`) builds no snapshot for a spec using
-  `GetGlobal()`, since its settled values depend on the global state; such states are initialised the live way.
-  The global state itself is small and needs no seeding.
+- **Snapshots.** `InitState(seed = TRUE)` works for states using `GetGlobal()` as for any other state: pass the
+  `globalState`, and the snapshot is built against it. It is cached per set of global values (the defaults, or
+  the values of an uploaded report), so the first state created with a new set of global values pays the cost
+  of one live initialisation.
 
 #### Global inputs and reports
 
