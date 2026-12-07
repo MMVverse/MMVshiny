@@ -1,0 +1,224 @@
+library(testthat)
+library(shiny)
+library(data.table)
+
+# Spec rows of numeric inputs with the expression columns that LoadStateSpecification() would add.
+mkG <- function(id, label = id, val = "1", min = "0", max = "1000", dec = "0") {
+  data.table(
+    ID = id, TYPE = "numeric input", REPORTLABEL = label, GUILABEL = label, UNIT = "d", STATUSICON = FALSE,
+    VALEXPR = NA_character_, DEFAULTVALUENOTE = NA_character_, MIN = NA_character_, MINNOTE = NA_character_,
+    MAX = NA_character_, MAXNOTE = NA_character_, DECDIGITS = dec, OUTOFBOUNDS = "nearest",
+    SCFILTER = NA_character_, SCVALUE = NA_character_,
+    ExprVAL = val, ExprDEFNOTE = "NA_character_", ExprMIN = min,
+    ExprMINNOTE = "NA_character_", ExprMAX = max, ExprMAXNOTE = "NA_character_")
+}
+
+# Global spec: O (oral coverage, default 28), L (LAI coverage, default follows O), and thresholds
+# Gr < Rd whose limits depend on each other.
+global_spec <- function() {
+  rbind(
+    mkG("O", "Oral coverage period", "28", min = "1"),
+    mkG("L", "LAI coverage period", "shiny::reactive(state%>%Get('O'))", min = "1"),
+    mkG("Gr", "Green up to", "100", min = "1", max = "shiny::reactive(state%>%Get('Rd') - 1)"),
+    mkG("Rd", "Red from", "500", min = "shiny::reactive(state%>%Get('Gr') + 1)")
+  )
+}
+
+# Ordinary spec: B's default and MAX use a global input (GetGlobal -> globalState%>%Get)
+compound_spec <- function() {
+  rbind(
+    mkG("A", "A", "2"),
+    mkG("B", "B", "shiny::reactive(globalState%>%Get('O') * 2)",
+        max = "shiny::reactive(globalState%>%Get('L') * 10)")
+  )
+}
+
+observer_scripts <- function(spec, types) {
+  GenerateScriptCreatingObservers(spec, stateObjectName = "MYSTATE", observerTypes = types,
+                                  filename = tempfile(fileext = ".R"))
+}
+
+test_that("an ordinary state follows global inputs in its default and limits", {
+  gspec <- global_spec(); cspec <- compound_spec()
+  testServer(function(input, output, session) {
+    global <- InitState(gspec, stateId = "stateGlobalTest",
+                        scriptsToSource = observer_scripts(gspec, c("resetCount", "default", "min", "max")))
+    cpd <- InitState(cspec, stateId = "stateCpd", globalState = global,
+                     scriptsToSource = observer_scripts(cspec, c("resetCount", "default", "max")))
+  }, {
+    session$flushReact()
+    expect_identical(cpd$globalState, global)
+    expect_equal(Get(cpd, "B"), 56)
+    expect_equal(GetMax(cpd, "B"), 280)
+
+    ProcessGuiInputEvent(global, input = NULL, id = "O", inputValue = 10)
+    session$flushReact()
+    expect_equal(Get(global, "O"), 10)
+    expect_equal(Get(cpd, "B"), 20)
+    expect_equal(GetSource(cpd, "B"), "Default value")
+    expect_equal(GetMax(cpd, "B"), 100)       # L follows O
+
+    # a value typed in the ordinary state is kept when the global input changes
+    ProcessGuiInputEvent(cpd, input = NULL, id = "B", inputValue = 7)
+    ProcessGuiInputEvent(global, input = NULL, id = "O", inputValue = 15)
+    session$flushReact()
+    expect_equal(Get(cpd, "B"), 7)
+    expect_equal(GetSource(cpd, "B"), "User input")
+  })
+})
+
+test_that("a global input follows another one by default until the user sets it, and again once cleared", {
+  gspec <- global_spec()
+  testServer(function(input, output, session) {
+    global <- InitState(gspec, stateId = "stateGlobalTest",
+                        scriptsToSource = observer_scripts(gspec, c("resetCount", "default", "min", "max")))
+  }, {
+    session$flushReact()
+    expect_equal(Get(global, "L"), 28)
+    ProcessGuiInputEvent(global, input = NULL, id = "O", inputValue = 14)
+    session$flushReact()
+    expect_equal(Get(global, "L"), 14)
+    expect_equal(GetSource(global, "L"), "Default value")
+
+    ProcessGuiInputEvent(global, input = NULL, id = "L", inputValue = 7)
+    ProcessGuiInputEvent(global, input = NULL, id = "O", inputValue = 21)
+    session$flushReact()
+    expect_equal(Get(global, "L"), 7)
+    expect_equal(GetSource(global, "L"), "User input")
+
+    ProcessGuiInputEvent(global, input = NULL, id = "L", inputValue = NA_real_)
+    session$flushReact()
+    expect_equal(Get(global, "L"), 21)
+    expect_equal(GetSource(global, "L"), "Default value")
+  })
+})
+
+test_that("limits that depend on each other keep the thresholds ordered", {
+  gspec <- global_spec()
+  testServer(function(input, output, session) {
+    global <- InitState(gspec, stateId = "stateGlobalTest",
+                        scriptsToSource = observer_scripts(gspec, c("resetCount", "default", "min", "max")))
+  }, {
+    session$flushReact()
+    ProcessGuiInputEvent(global, input = NULL, id = "Gr", inputValue = 600)   # above Rd = 500
+    session$flushReact()
+    expect_equal(Get(global, "Gr"), 499)
+    ProcessGuiInputEvent(global, input = NULL, id = "Rd", inputValue = 1000)
+    session$flushReact()
+    ProcessGuiInputEvent(global, input = NULL, id = "Gr", inputValue = 600)
+    session$flushReact()
+    expect_equal(Get(global, "Gr"), 600)
+    ProcessGuiInputEvent(global, input = NULL, id = "Rd", inputValue = 50)    # below Gr
+    session$flushReact()
+    expect_equal(Get(global, "Rd"), 601)
+    expect_lt(Get(global, "Gr"), Get(global, "Rd"))
+  })
+})
+
+test_that("SetReportInputs applies user inputs, skips defaults and reports what it did", {
+  gspec <- global_spec()
+  tbl <- data.frame(
+    Parameter = c("Some constant", "Oral coverage period", "LAI coverage period", "Green up to", "Red from", NA),
+    Value     = c("0.25", "21", "99", "5000", "abc", "1"),
+    Unit      = "d",
+    Source    = c("Constant", "User input", "Default value", "Report input", "User input", "User input"),
+    stringsAsFactors = FALSE)
+  testServer(function(input, output, session) {
+    global <- InitState(gspec, stateId = "stateGlobalTest",
+                        scriptsToSource = observer_scripts(gspec, c("resetCount", "default", "min", "max")))
+  }, {
+    session$flushReact()
+    res <- SetReportInputs(global, tbl)
+    session$flushReact()
+    expect_equal(nrow(res), 5)                      # the row without a label is dropped
+    expect_equal(setNames(res$status, res$label),
+                 c("Some constant" = "ignored", "Oral coverage period" = "applied",
+                   "LAI coverage period" = "skipped", "Green up to" = "applied", "Red from" = "rejected"))
+    expect_match(res$note[res$label == "Red from"], "not a valid numeric input")
+    expect_equal(Get(global, "O"), 21)
+    expect_equal(GetSource(global, "O"), "User input")
+    expect_equal(Get(global, "L"), 21)               # default kept: follows O
+    expect_equal(GetSource(global, "L"), "Default value")
+    expect_equal(Get(global, "Gr"), 499)             # 5000 validated against MAX = Rd - 1
+    expect_equal(GetSource(global, "Gr"), "Report input")
+    expect_equal(Get(global, "Rd"), 500)             # rejected: unchanged
+  })
+})
+
+test_that("SetReportInputs without a Source column applies every matching row; bad table is an error", {
+  gspec <- global_spec()
+  testServer(function(input, output, session) {
+    global <- InitState(gspec, stateId = "stateGlobalTest",
+                        scriptsToSource = observer_scripts(gspec, c("resetCount", "default", "min", "max")))
+  }, {
+    session$flushReact()
+    res <- SetReportInputs(global, data.frame(Parameter = "LAI coverage period", Value = 5))
+    session$flushReact()
+    expect_equal(res$status, "applied")
+    expect_equal(Get(global, "L"), 5)
+    expect_equal(GetSource(global, "L"), "Report input")
+    expect_error(SetReportInputs(global, data.frame(a = 1)), "must have the columns")
+  })
+})
+
+test_that("a spec using GetGlobal needs a globalState and gets no snapshot", {
+  cspec <- compound_spec()
+  expect_error(InitState(cspec, stateId = "stateCpd"), "no globalState")
+  ClearStateSnapshotCache()
+  expect_message(snap <- BuildStateSnapshot(cspec), "GetGlobal")
+  expect_null(snap)
+  gspec <- global_spec()
+  testServer(function(input, output, session) {
+    global <- InitState(gspec, stateId = "stateGlobalTest")
+    cpd <- InitState(cspec, stateId = "stateCpd", globalState = global, seed = TRUE)
+  }, {
+    session$flushReact()
+    expect_false(cpd$seeded)
+  })
+})
+
+test_that("specs without GetGlobal are unchanged: no global state is needed", {
+  spec <- mkG("A", "A", "2")
+  expect_false(MMVshiny:::SpecUsesGlobalState(spec))
+  testServer(function(input, output, session) {
+    s <- InitState(spec, stateId = "stateA", scriptsToSource = observer_scripts(spec, "resetCount"))
+  }, {
+    session$flushReact()
+    expect_null(s$globalState)
+    expect_equal(Get(s, "A"), 2)
+  })
+})
+
+test_that("LoadStateSpecification reads sheets and resolves GetGlobal(), mixed with Get()", {
+  skip_if_not_installed("writexl")
+  cols <- function(...) data.frame(..., TYPE = "numeric input", stringsAsFactors = FALSE)
+  g <- cols(ID = c("O", "L"), VALEXPR = c("28", "reactive({Get(O)})"), DEFAULTVALUENOTE = NA, MIN = NA, MINNOTE = NA,
+            MAX = NA, MAXNOTE = NA)
+  c1 <- cols(ID = c("A", "B"), VALEXPR = c("2", "reactive({Get(A) * GetGlobal(O) + GetGlobal(L)})"),
+             DEFAULTVALUENOTE = NA, MIN = NA, MINNOTE = NA, MAX = c(NA, "reactive({GetGlobal(L)})"), MAXNOTE = NA)
+  f <- tempfile(fileext = ".xlsx")
+  writexl::write_xlsx(list(Sheet1 = c1, Global = g), f)
+
+  gs <- LoadStateSpecification(f, sheet = "Global")
+  expect_equal(gs$ID, c("O", "L"))
+  expect_equal(gs[ID == "L", ExprVAL], "reactive({state%>%Get('O')})")
+
+  cs <- LoadStateSpecification(f, globalSheet = "Global")
+  expect_equal(cs[ID == "B", ExprVAL],
+               "reactive({state%>%Get('A') * globalState%>%Get('O') + globalState%>%Get('L')})")
+  expect_equal(cs[ID == "B", ExprMAX], "reactive({globalState%>%Get('L')})")
+  expect_true(MMVshiny:::SpecUsesGlobalState(cs))
+  expect_false(MMVshiny:::SpecUsesGlobalState(gs))
+
+  # GetGlobal() needs the global sheet; unknown ids are reported
+  expect_error(LoadStateSpecification(f), "no globalSheet")
+  g2 <- g; g2$ID[2] <- "X"
+  f2 <- tempfile(fileext = ".xlsx"); writexl::write_xlsx(list(Sheet1 = c1, Global = g2), f2)
+  expect_error(LoadStateSpecification(f2, globalSheet = "Global"), "global spec")
+  # the global sheet cannot use GetGlobal() itself
+  g3 <- g; g3$VALEXPR[2] <- "reactive({GetGlobal(O)})"
+  f3 <- tempfile(fileext = ".xlsx"); writexl::write_xlsx(list(Sheet1 = c1, Global = g3), f3)
+  expect_error(LoadStateSpecification(f3, sheet = "Global"), "no globalSheet")
+  # a workbook with a Global sheet is read as before by default (first sheet)
+  expect_equal(LoadStateSpecification(f, globalSheet = "Global")$ID, c("A", "B"))
+})

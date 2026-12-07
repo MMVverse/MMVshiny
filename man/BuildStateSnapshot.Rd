@@ -26,7 +26,8 @@ data files read by \code{scriptsToSource}, so that changing them invalidates the
 }
 \value{
 a \code{MMVshinyStateSnapshot} (see \code{\link{ExtractStateSnapshot}}), or \code{NULL}
-with a warning if the state does not reach a fixed point within \code{maxFlush} flushes
+with a message, without building anything, if the spec uses \code{GetGlobal()} (see the section
+"Global state" of \code{\link{InitState}}), or \code{NULL} with a warning if the state does not reach a fixed point within \code{maxFlush} flushes
 or its construction fails - callers then fall back to the live path.
 }
 \description{

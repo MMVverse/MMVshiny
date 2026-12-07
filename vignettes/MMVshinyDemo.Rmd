@@ -46,7 +46,8 @@ list.files(app_dir, recursive = TRUE)
 You should see the following key files:
 
 - `app.R` – the Shiny application
-- `Resources/MMVshinyDemoParameters.xlsx` – the **state specification**
+- `Resources/MMVshinyDemoParameters.xlsx` – the **state specification**, with a second sheet, `Global`,
+  specifying the **global inputs** (see Step 3)
 - `Resources/FUNCTION_RunSimulation.R` – a small helper implementing a toy simulation
 
 ## Step 1: Understand the state specification
@@ -64,7 +65,8 @@ file.exists(spec_file)
 Load the specification using the MMVshiny helper (this is the same entry point used by MMVSola/MMVFree).
 
 ```{r load-spec}
-stateSpec <- MMVshiny::LoadStateSpecification(filename = spec_file)
+# globalSheet: the expressions of this sheet use GetGlobal() (see Step 3)
+stateSpec <- MMVshiny::LoadStateSpecification(filename = spec_file, globalSheet = "Global")
 stateSpec[, .(ID, TYPE, GUILABEL, UNIT, MIN, MAX, OUTOFBOUNDS, VALEXPR, RADIOVALUES, STATUSICON, ACTIONEXPR)]
 ```
 
@@ -145,7 +147,8 @@ Below we follow the same section headers used in `app.R` (comments ending in `--
 
 ```{r load-input-spec, eval=FALSE}
 stateSpec <- MMVshiny::LoadStateSpecification(
-  filename = "Resources/MMVshinyDemoParameters.xlsx"
+  filename = "Resources/MMVshinyDemoParameters.xlsx",
+  globalSheet = "Global"  # only needed because the spec uses GetGlobal() (Step 3)
 )
 ```
 
@@ -369,7 +372,111 @@ output$plot <- renderPlot({
 })
 ```
 
-## Step 3: Run the demo app
+## Step 3: Global inputs, shared by all states
+
+Some inputs do not belong to a compound (or scenario): a treatment duration or a number of doses that
+applies to everything in the app, a threshold used to colour all plots. Such **global inputs** get their
+own state, created once per session, with everything an ordinary input has: default expressions
+(also reactive ones), `MIN`/`MAX`, source ("Default value", "User input", "Report input"), reset, status
+icon and generated observers. They are not scattered over `input$...` and are not lost when a report is
+uploaded.
+
+#### The `Global` sheet
+
+The global inputs are specified in a second sheet of the same workbook, with the same columns as the
+first sheet. The demo has two:
+
+```{r global-spec}
+globalSpec <- readxl::read_excel(spec_file, sheet = "Global")
+globalSpec[, c("ID", "TYPE", "VALEXPR", "MIN", "MAX", "UNIT", "REPORTLABEL", "REPORTGROUP")]
+```
+
+`FollowUpDays` has a *reactive default*, `reactive({Get(TreatmentDays)})`: it follows the treatment
+duration until the user types a value of their own, and follows it again when the user clears the field.
+Inside the global sheet, `Get(id)` refers to another global input. A global spec cannot refer to ordinary inputs.
+
+The sheet is read with `LoadStateSpecification(filename, sheet = "Global")`. The first sheet is read as
+before, so a workbook with a `Global` sheet still works with an app that ignores it.
+
+#### Using global inputs in the expressions of ordinary inputs
+
+In the expressions of the first sheet (`VALEXPR`, `DEFAULTVALUENOTE`, `MIN`, `MINNOTE`, `MAX`, `MAXNOTE`),
+`GetGlobal(id)` refers to a global input, just like `Get(id)` refers to another input of the same state:
+
+```{r getglobal-spec}
+spec <- readxl::read_excel(spec_file)
+spec[spec$ID == "Supply_days", c("ID", "VALEXPR", "MAX", "MAXNOTE")]
+```
+
+Here the default of `Supply_days` is the global treatment duration, and its upper limit is twice that.
+Because the expressions are reactive, the default and the limit follow the global input. The ids in
+`GetGlobal()` are checked against the global sheet when the spec is loaded, which is why that sheet is passed
+as `globalSheet`.
+
+#### Wiring it in `app.R`
+
+```{r global-wiring, eval=FALSE}
+globalSpec <- MMVshiny::LoadStateSpecification(spec_file, sheet = "Global")
+stateSpec  <- MMVshiny::LoadStateSpecification(spec_file, globalSheet = "Global")
+
+# Scripts for the global state: the same generators as for an ordinary state
+scriptsGlobal <- c(
+  GenerateScriptCreatingReactives(globalSpec, stateObjectName = "MYSTATE", filename = "Resources/Generated/GlobalReactives.R"),
+  GenerateScriptCreatingObservers(globalSpec, stateObjectName = "MYSTATE", observerTypes = c("resetCount", "default", "min", "max"),
+                                  filename = "Resources/Generated/GlobalObservers.R"))
+# ... and, as for the ordinary state, observers in the server (countID, displayed), status icons
+# and JavaScript handlers (GenerateJavaScriptEventHandlers(globalSpec, ...), included in the UI).
+
+server <- function(input, output, session) {
+  # 1. the global state first ...
+  globalState <- InitState(globalSpec, stateId = "stateGlobal",
+                           listObjects = list(prefixGuiId = ""), scriptsToSource = scriptsGlobal)
+  # 2. ... then the ordinary states, which get it as `globalState`
+  state <- InitState(stateSpec, globalState = globalState, scriptsToSource = scriptsToSourceInState)
+  ...
+}
+```
+
+The global state is available to everything sourced into an ordinary state as `globalState`, e.g.
+`state$globalState$TreatmentDays()` in an action (see `RunSimulation()` in the demo), or
+`Get(globalState, "TreatmentDays")`.
+
+Two things to keep in mind:
+
+- **GUI ids.** The GUI element of an input has the id `<stateId>_<ID>`, or just `<ID>` with
+  `prefixGuiId = ""` as in the demo. In the second case the IDs of the global sheet must differ from those
+  of the first sheet.
+- **Snapshots.** `BuildStateSnapshot()` (and so `InitState(seed = TRUE)`) builds no snapshot for a spec using
+  `GetGlobal()`, since its settled values depend on the global state; such states are initialised the live way.
+  The global state itself is small and needs no seeding.
+
+#### Global inputs and reports
+
+A report can store the global inputs as a table with the columns Parameter, Value and Source (for example in
+an "Additional Information" sheet). When such a report is uploaded, `SetReportInputs()` applies the table to the
+global state:
+
+```{r set-report-inputs, eval=FALSE}
+tbl <- data.frame(Parameter = c("Treatment duration", "Follow-up duration"),
+                  Value     = c(14, 7),
+                  Source    = c("User input", "Default value"))
+res <- SetReportInputs(globalState, tbl)   # within an observer
+res
+```
+
+Rows are matched to the inputs through the `REPORTLABEL` column of the spec; rows that match no input (the
+other tables of the sheet) are ignored. The values go through the normal validation, as if they had been typed.
+Rows with the source "Default value" are *skipped*, so that the default expression stays in effect:
+here `FollowUpDays` keeps following `TreatmentDays` after the upload, instead of being frozen at the value it
+had in the report. The returned table says for each row whether it was applied, skipped, ignored or rejected,
+which is useful for a message to the user.
+
+One limitation to be aware of: when the *limits* of an input change because another input changed (for
+example the `MAX` of `Supply_days` after the treatment duration is shortened), the value is re-validated and
+the status icon updated, but the value shown in the field is not refreshed. Prefer default expressions where a value should follow
+another input.
+
+## Step 4: Run the demo app
 
 To run the demo from an installed MMVshiny package:
 
@@ -390,7 +497,8 @@ To adapt this pattern for your own app:
 1. Create your own Excel state specification.
 2. Use `CreateUIInput()` to generate the UI elements.
 3. Generate scripts for observers/reactives and source them.
-4. Put your domain logic in:
+4. Put inputs shared by everything in a `Global` sheet (Step 3).
+5. Put your domain logic in:
    - reactive defaults (`VALEXPR`)
    - action buttons (`ACTIONEXPR`)
    - server outputs consuming `state$<ID>()` getters.

@@ -13,7 +13,7 @@
 #' and ExprMAXNOTE.
 #'
 #' @param filename a character string indicating an xlsx file specifying input parameter
-#' specification. It is expected that the file contains at least the following columns:
+#' specification. It is expected that the sheet read contains at least the following columns:
 #'  
 #'   - ID: This column is used to identify each input parameter in the spec. 
 #'   - TYPE: a character string column defining the type of the input. 
@@ -31,6 +31,20 @@
 #'   - MAXNOTE: This column is used in the creation of the ExprMAXNOTE reactive 
 #' expression column, but only for rows where the type is "numeric input". 
 #'  
+#' @param sheet the sheet of \code{filename} to read: a name or a position (default: the first sheet).
+#' The global spec of an app with global inputs (see \code{\link{InitState}}) is typically stored in a
+#' second sheet, e.g. \code{sheet = "Global"}.
+#' @param globalSheet \code{NULL} (default) or the name or position of the sheet of \code{filename}
+#' holding the global spec. Only needed if expressions of this spec use \code{GetGlobal(id)}: the
+#' ids in these expressions are then checked against the ID column of that sheet.
+#'
+#' @section Expressions:
+#' In the expression columns, \code{Get(id)} refers to the value of input \code{id} of the same state
+#' and is replaced by \code{state\%>\%Get('id')}. \code{GetGlobal(id)} refers to the value of input
+#' \code{id} of the global state passed as \code{globalState} to \code{\link{InitState}} and is replaced by
+#' \code{globalState\%>\%Get('id')}. A global spec cannot use \code{GetGlobal()}. Specs not using
+#' \code{GetGlobal()} are processed exactly as before.
+#'
 #' @return a data.table representing the input specification data with added columns
 #' ExprVAL, ExprDEFNOTE, ExprMIN, ExprMINNOTE, ExprMAX, and ExprMAXNOTE. An
 #' error is thrown if some of the IDs are duplicated. 
@@ -42,9 +56,15 @@
 #' @importFrom shiny reactiveVal
 #' @importFrom shiny reactiveValues
 #' @export  
-LoadStateSpecification <- function(filename) {
-  spec <- as.data.table(read_excel(filename))
+LoadStateSpecification <- function(filename, sheet = 1L, globalSheet = NULL) {
+  spec <- as.data.table(read_excel(filename, sheet = sheet))
   spec <- normalize_newlines(spec)
+
+  # IDs of the global spec, against which GetGlobal(id) expressions are checked
+  globalIds <- NULL
+  if(!is.null(globalSheet)) {
+    globalIds <- as.data.table(read_excel(filename, sheet = globalSheet))$ID
+  }
   
   # Replace 'Get(' with 'state%>%Get(' in R-code columns of spec
   # @param x is a character string representing the column text value to be parsed 
@@ -53,7 +73,21 @@ LoadStateSpecification <- function(filename) {
   # @param colType is a character string representing the type of the column in the spec data table - can be one of note, value, or action.
   # @return a character string representing a valid R expression that can be evaluated using \code{eval(parse(text = value))}.
   ParseValExpr <- function(x, idType, colType) {
-    
+
+    # GetGlobal(id): reference to an input of the global state
+    gid <- unique(gsub("GetGlobal\\(([^\\)]+)\\)", "\\1",
+                       unlist(regmatches(x, gregexpr("GetGlobal\\(([^\\)]+)\\)", x)))))
+    if(length(gid) > 0) {
+      if(is.null(globalIds)) {
+        stop("ParseValExpr: GetGlobal() is used in the state-specification, but no globalSheet was given to ",
+             "LoadStateSpecification() (or this is a global spec, which cannot use GetGlobal()): ", paste(gid, collapse = ", "))
+      }
+      if(!isTRUE(all(gid %in% globalIds))) {
+        stop("ParseValExpr: Problem in state-specification - some of the id's in GetGlobal-expressions were not matched ",
+             "against the ID column of the global spec: ", gid[!gid %in% globalIds])
+      }
+    }
+
     id <- gregexpr("Get\\(([^\\)]+)\\)", x)
     id <- unlist(regmatches(x, id))
     id <- gsub("Get\\(([^\\)]+)\\)", "\\1", id)
@@ -78,7 +112,8 @@ LoadStateSpecification <- function(filename) {
         stop("ParseValExpr: colType should be one of 'value', 'note', or 'action'.")
       }
     } else {
-      x2
+      # GetGlobal(id) -> globalState%>%Get('id') (after the Get() replacement, which would otherwise match it)
+      gsub("GetGlobal\\(([^\\)]+)\\)", "globalState%>%Get('\\1')", x2)
     }
   }
   
@@ -101,6 +136,15 @@ LoadStateSpecification <- function(filename) {
   }
   
   spec
+}
+
+# Does any expression column of the spec refer to the global state (GetGlobal())?
+SpecUsesGlobalState <- function(spec) {
+  exprCols <- intersect(c("ExprVAL", "ExprDEFNOTE", "ExprMIN", "ExprMINNOTE", "ExprMAX", "ExprMAXNOTE", "ExprACTION"),
+                        names(spec))
+  length(exprCols) > 0 && any(vapply(exprCols, function(col) {
+    any(grepl("globalState%>%", as.character(spec[[col]]), fixed = TRUE))
+  }, logical(1)))
 }
 
 # Create an environment to store the state id counter used to generate unique prefixGuiIds
@@ -129,6 +173,24 @@ NextStateId <- function() {
 #' @param scriptsToSource a character vector of script file paths to source in the state environment.
 #' @param seed \code{FALSE} (default), \code{TRUE} or a snapshot from \code{\link{BuildStateSnapshot}}.
 #' See the section "Seeded states".
+#' @param globalState \code{NULL} (default) or a state created by \code{InitState()} from a global spec. See the
+#' section "Global state".
+#'
+#' @section Global state:
+#' Inputs that are not specific to a compound or scenario (e.g. a coverage period or a number of doses
+#' shared by all compounds) can be specified in a separate spec, the global spec (typically a second sheet
+#' of the spec workbook, \code{LoadStateSpecification(filename, sheet = "Global")}), and handled by a
+#' state of their own, created once per session with \code{InitState(globalSpec, stateId = ...)}. That
+#' global state works like any other state: default expressions, MIN and MAX, source, reset, info icon,
+#' generated observers, \code{\link{SetReportInput}}, \code{\link{SetReportInputs}}.
+#'
+#' Ordinary states created with \code{globalState = <the global state>} can refer to the inputs of
+#' the global state with \code{GetGlobal(id)} in the expressions of their spec (VALEXPR, DEFAULTVALUENOTE,
+#' MIN, MINNOTE, MAX, MAXNOTE; see \code{\link{LoadStateSpecification}}) and, as \code{globalState}, in the
+#' \code{scriptsToSource}. The expressions are reactive, so a default, a limit or a note follows the global
+#' input. It is an error to create a state from a spec using \code{GetGlobal()} without \code{globalState}.
+#' \code{\link{BuildStateSnapshot}} builds no snapshot for such a spec (the snapshot would depend on the
+#' values of the global state), so \code{seed = TRUE} initialises the state the live way.
 #'
 #' @section Seeded states:
 #' With \code{seed = TRUE} the new state is not initialised by running the reset, default, min and
@@ -190,9 +252,13 @@ NextStateId <- function() {
 #' @export
 #' @md
 InitState <- function(spec, stateId = "<auto>", listObjects = NULL, FLAG_ignoreNameConflicts = FALSE, scriptsToSource = NULL,
-                      seed = FALSE) {
+                      seed = FALSE, globalState = NULL) {
   spec <- as.data.table(spec) 
   setkey(spec, ID)
+
+  if(is.null(globalState) && SpecUsesGlobalState(spec)) {
+    stop("InitState: the spec uses GetGlobal() in its expressions, but no globalState was passed.")
+  }
   
   tStart1 <- R.utils::System$currentTimeMillis()
   state <- new.env()
@@ -204,6 +270,9 @@ InitState <- function(spec, stateId = "<auto>", listObjects = NULL, FLAG_ignoreN
   if(state$stateId == "<auto>") {
     state$stateId <- NextStateId()
   }
+
+  # The global state (or NULL), also the object the expressions of GetGlobal() refer to
+  state$globalState <- globalState
   
   with(state, {
     # Input specification
@@ -1378,6 +1447,116 @@ SetReportInput <- function(state, id, value, flagSynchronous = getOption("MMVshi
   if(flagSynchronous) {
     ProcessReportInputEvent(state, id)
   }
+}
+
+#' Set the inputs of a state from a table of an uploaded report
+#'
+#' Applies the rows of a report table with the columns Parameter, Value and Source (the layout of the
+#' "Global inputs" table of the Additional Information sheet of a report) to the matching inputs of a
+#' state, typically the global state (see the section "Global state" of \code{\link{InitState}}).
+#'
+#' @param state the state object.
+#' @param table a data.frame with one row per parameter.
+#' @param labelCol,valueCol,sourceCol character strings; the names of the columns of \code{table} with the
+#' report label of the parameter (matched against the REPORTLABEL column of \code{state$spec}), its value and
+#' its source (see below). If \code{table} has no \code{sourceCol} column, all rows are applied with the
+#' source "Report input".
+#' @param applySources character vector. Rows with another source (in particular "Default value") are not
+#' applied, so the default expression of the input stays in effect and keeps following the inputs it
+#' depends on. Default: \code{c("User input", "Report input")}.
+#' @param flagSynchronous logical; whether each input is validated, displayed and its info icon updated
+#' right away (see \code{\link{SetReportInput}}). Default \code{TRUE}.
+#'
+#' @details
+#' For each applied row, the source of the input becomes the source of the row (so that a report
+#' generated after the upload has the same sources) and the value goes through the normal validation of
+#' the input (MIN, MAX, OUTOFBOUNDS), exactly as if it had been typed. Values are converted according to
+#' the type of the input; a value that cannot be converted is rejected. Rows whose label matches no input of
+#' \code{state} (e.g. the rows of other tables of the same sheet) are ignored. An error while applying a
+#' row rejects that row only. The inputs are applied in the order of the rows; if the limits of an input
+#' depend on another input, the limits are re-evaluated by the generated observers.
+#'
+#' This function should be called within a reactive context (e.g. an observer processing the upload).
+#'
+#' @return invisibly, a data.frame with one row per row of \code{table} with a non-missing label and the columns
+#' \code{label}, \code{id} (\code{NA} if no input matches), \code{status} (one of "applied", "skipped",
+#' "ignored", "rejected") and \code{note}.
+#'
+#' @examples
+#' spec <- data.table::data.table(
+#'   ID = "N", TYPE = "numeric input", REPORTLABEL = "Number", GUILABEL = "Number", STATUSICON = FALSE,
+#'   VALEXPR = "5", DEFAULTVALUENOTE = NA_character_, MIN = "0", MINNOTE = NA_character_, MAX = "10",
+#'   MAXNOTE = NA_character_, DECDIGITS = 0, OUTOFBOUNDS = "nearest", SCFILTER = NA_character_,
+#'   SCVALUE = NA_character_, ExprVAL = "5", ExprDEFNOTE = "NA_character_", ExprMIN = "0",
+#'   ExprMINNOTE = "NA_character_", ExprMAX = "10", ExprMAXNOTE = "NA_character_")
+#' state <- InitState(spec, stateId = "stateExample")
+#' tbl <- data.frame(Parameter = c("Number", "Other"), Value = c(7, 1), Source = "User input")
+#' shiny::isolate(SetReportInputs(state, tbl, flagSynchronous = FALSE))
+#' @export
+SetReportInputs <- function(state, table, labelCol = "Parameter", valueCol = "Value", sourceCol = "Source",
+                            applySources = c("User input", "Report input"), flagSynchronous = TRUE) {
+  table <- as.data.frame(table, stringsAsFactors = FALSE)
+  if(!all(c(labelCol, valueCol) %in% names(table))) {
+    stop("SetReportInputs: table must have the columns ", labelCol, " and ", valueCol, ".")
+  }
+  inputTypes <- c("numeric input", "text input", "radio input", "select input", "checkbox input")
+  spec <- state$spec
+  labels <- as.character(table[[labelCol]])
+  rows <- which(!is.na(labels) & nzchar(labels))
+  res <- data.frame(label = labels[rows], id = NA_character_, status = "ignored", note = NA_character_,
+                    stringsAsFactors = FALSE)
+
+  for(k in seq_along(rows)) {
+    i <- rows[k]
+    ids <- spec[REPORTLABEL == labels[i] & TYPE %in% inputTypes, ID]
+    if(length(ids) == 0) {
+      next
+    }
+    if(length(ids) > 1) {
+      res$status[k] <- "rejected"
+      res$note[k] <- paste0("the label matches several inputs: ", paste(ids, collapse = ", "))
+      next
+    }
+    id <- ids
+    res$id[k] <- id
+
+    source <- if(sourceCol %in% names(table)) as.character(table[[sourceCol]][i]) else "Report input"
+    if(is.na(source) || !source %in% applySources) {
+      res$status[k] <- "skipped"
+      res$note[k] <- paste0("source is '", source, "'")
+      next
+    }
+
+    raw <- table[[valueCol]][i]
+    type <- GetType(state, id)
+    value <- if(type == "numeric input") {
+      suppressWarnings(as.numeric(raw))
+    } else if(type == "checkbox input") {
+      as.logical(raw)
+    } else {
+      as.character(raw)
+    }
+    if(length(value) != 1 || is.na(value)) {
+      res$status[k] <- "rejected"
+      res$note[k] <- paste0("value '", raw, "' is missing or not a valid ", type)
+      next
+    }
+
+    err <- tryCatch({
+      SetStatus(state, id, reportSource = source)
+      SetEvent(state, id, "REPORT")
+      SetReportInput(state, id, value, flagSynchronous = flagSynchronous)
+      NULL
+    }, error = function(e) conditionMessage(e))
+    if(is.null(err)) {
+      res$status[k] <- "applied"
+    } else {
+      res$status[k] <- "rejected"
+      res$note[k] <- err
+    }
+  }
+
+  invisible(res)
 }
 
 #' Get the reset count for an input parameter id in state

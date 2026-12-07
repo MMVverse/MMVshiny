@@ -283,7 +283,8 @@ PruneSnapshotCacheDir <- function(dir) {
 #' @param maxFlush integer; maximum number of reactive flushes to wait for the state to settle.
 #'
 #' @return a \code{MMVshinyStateSnapshot} (see \code{\link{ExtractStateSnapshot}}), or \code{NULL}
-#' with a warning if the state does not reach a fixed point within \code{maxFlush} flushes
+#' with a message, without building anything, if the spec uses \code{GetGlobal()} (see the section
+#' "Global state" of \code{\link{InitState}}), or \code{NULL} with a warning if the state does not reach a fixed point within \code{maxFlush} flushes
 #' or its construction fails - callers then fall back to the live path.
 #'
 #' @seealso \code{\link{InitState}}, \code{\link{ClearStateSnapshotCache}}
@@ -291,6 +292,12 @@ PruneSnapshotCacheDir <- function(dir) {
 BuildStateSnapshot <- function(spec, listObjects = NULL, scriptsToSource = NULL, keyExtra = NULL,
                                maxFlush = 10L) {
   spec <- as.data.table(spec)
+  if(SpecUsesGlobalState(spec)) {
+    # The settled values of such a state depend on the values of the global state, which a snapshot
+    # cannot capture: no snapshot, the callers initialise the state the live way.
+    message("BuildStateSnapshot: the spec uses GetGlobal(); no snapshot is built.")
+    return(NULL)
+  }
   key <- StateSnapshotKey(spec, listObjects, scriptsToSource, keyExtra)
   if(!is.null(snapshotCache[[key]])) {
     return(snapshotCache[[key]])
