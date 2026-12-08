@@ -11,6 +11,18 @@
 
 ---
 
+## Global-scope inputs via a state pointer; SetReportInputs() [RESOLVED]
+
+[Issue #38](https://github.com/MMVverse/MMVshiny/issues/38) | assignee: venelin | 2026-12-04 | resolved 2026-12-08 in v1.10.0 (PR #39)
+
+Second spec sheet (`LoadStateSpecification(sheet=)`), global state reached through a reactive pointer (pattern of MMVSola's active compound; spec expressions use `state$globalState()$<ID>()`), and a general `SetReportInputs()`. Needed by GHFree#13. Follow-up: replace the apps' duplicated upload loops with `SetReportInputs()`.
+
+## Displayed value not refreshed when MIN/MAX change [RESOLVED]
+
+[Issue #40](https://github.com/MMVverse/MMVshiny/issues/40) | assignee: venelin | 2026-12-04 | resolved 2026-12-08 in v1.10.0 (PR #39)
+
+`ProcessMinChangedEvent()`/`ProcessMaxChangedEvent()` now refresh the displayed value.
+
 ## Status icon ignores WARN:/ERROR: prefix in the default-value note [RESOLVED]
 
 [Issue #33](https://github.com/MMVverse/MMVshiny/issues/33) | assignee: venelin | 2026-11-04 | resolved 2026-11-04 in v1.9.0 (PR #34)
