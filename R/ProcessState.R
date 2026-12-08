@@ -13,7 +13,7 @@
 #' and ExprMAXNOTE.
 #'
 #' @param filename a character string indicating an xlsx file specifying input parameter
-#' specification. It is expected that the sheet read contains at least the following columns:
+#' specification. It is expected that the file contains at least the following columns:
 #'  
 #'   - ID: This column is used to identify each input parameter in the spec. 
 #'   - TYPE: a character string column defining the type of the input. 
@@ -31,19 +31,9 @@
 #'   - MAXNOTE: This column is used in the creation of the ExprMAXNOTE reactive 
 #' expression column, but only for rows where the type is "numeric input". 
 #'  
-#' @param sheet the sheet of \code{filename} to read: a name or a position (default: the first sheet).
-#' The global spec of an app with global inputs (see \code{\link{InitState}}) is typically stored in a
-#' second sheet, e.g. \code{sheet = "Global"}.
-#' @param globalSheet \code{NULL} (default) or the name or position of the sheet of \code{filename}
-#' holding the global spec. Only needed if expressions of this spec use \code{GetGlobal(id)}: the
-#' ids in these expressions are then checked against the ID column of that sheet.
-#'
-#' @section Expressions:
-#' In the expression columns, \code{Get(id)} refers to the value of input \code{id} of the same state
-#' and is replaced by \code{state\%>\%Get('id')}. \code{GetGlobal(id)} refers to the value of input
-#' \code{id} of the global state passed as \code{globalState} to \code{\link{InitState}} and is replaced by
-#' \code{globalState\%>\%Get('id')}. A global spec cannot use \code{GetGlobal()}. Specs not using
-#' \code{GetGlobal()} are processed exactly as before.
+#' @param sheet the sheet of the workbook to read: a name or a number (default: the first sheet). A workbook
+#' can hold several specs on different sheets, e.g. one for the inputs of each compound and one for
+#' inputs shared by all compounds (see the package vignette).
 #'
 #' @return a data.table representing the input specification data with added columns
 #' ExprVAL, ExprDEFNOTE, ExprMIN, ExprMINNOTE, ExprMAX, and ExprMAXNOTE. An
@@ -56,15 +46,9 @@
 #' @importFrom shiny reactiveVal
 #' @importFrom shiny reactiveValues
 #' @export  
-LoadStateSpecification <- function(filename, sheet = 1L, globalSheet = NULL) {
+LoadStateSpecification <- function(filename, sheet = 1L) {
   spec <- as.data.table(read_excel(filename, sheet = sheet))
   spec <- normalize_newlines(spec)
-
-  # IDs of the global spec, against which GetGlobal(id) expressions are checked
-  globalIds <- NULL
-  if(!is.null(globalSheet)) {
-    globalIds <- as.data.table(read_excel(filename, sheet = globalSheet))$ID
-  }
   
   # Replace 'Get(' with 'state%>%Get(' in R-code columns of spec
   # @param x is a character string representing the column text value to be parsed 
@@ -73,21 +57,7 @@ LoadStateSpecification <- function(filename, sheet = 1L, globalSheet = NULL) {
   # @param colType is a character string representing the type of the column in the spec data table - can be one of note, value, or action.
   # @return a character string representing a valid R expression that can be evaluated using \code{eval(parse(text = value))}.
   ParseValExpr <- function(x, idType, colType) {
-
-    # GetGlobal(id): reference to an input of the global state
-    gid <- unique(gsub("GetGlobal\\(([^\\)]+)\\)", "\\1",
-                       unlist(regmatches(x, gregexpr("GetGlobal\\(([^\\)]+)\\)", x)))))
-    if(length(gid) > 0) {
-      if(is.null(globalIds)) {
-        stop("ParseValExpr: GetGlobal() is used in the state-specification, but no globalSheet was given to ",
-             "LoadStateSpecification() (or this is a global spec, which cannot use GetGlobal()): ", paste(gid, collapse = ", "))
-      }
-      if(!isTRUE(all(gid %in% globalIds))) {
-        stop("ParseValExpr: Problem in state-specification - some of the id's in GetGlobal-expressions were not matched ",
-             "against the ID column of the global spec: ", gid[!gid %in% globalIds])
-      }
-    }
-
+    
     id <- gregexpr("Get\\(([^\\)]+)\\)", x)
     id <- unlist(regmatches(x, id))
     id <- gsub("Get\\(([^\\)]+)\\)", "\\1", id)
@@ -112,8 +82,7 @@ LoadStateSpecification <- function(filename, sheet = 1L, globalSheet = NULL) {
         stop("ParseValExpr: colType should be one of 'value', 'note', or 'action'.")
       }
     } else {
-      # GetGlobal(id) -> globalState%>%Get('id') (after the Get() replacement, which would otherwise match it)
-      gsub("GetGlobal\\(([^\\)]+)\\)", "globalState%>%Get('\\1')", x2)
+      x2
     }
   }
   
@@ -136,15 +105,6 @@ LoadStateSpecification <- function(filename, sheet = 1L, globalSheet = NULL) {
   }
   
   spec
-}
-
-# Does any expression column of the spec refer to the global state (GetGlobal())?
-SpecUsesGlobalState <- function(spec) {
-  exprCols <- intersect(c("ExprVAL", "ExprDEFNOTE", "ExprMIN", "ExprMINNOTE", "ExprMAX", "ExprMAXNOTE", "ExprACTION"),
-                        names(spec))
-  length(exprCols) > 0 && any(vapply(exprCols, function(col) {
-    any(grepl("globalState%>%", as.character(spec[[col]]), fixed = TRUE))
-  }, logical(1)))
 }
 
 # Create an environment to store the state id counter used to generate unique prefixGuiIds
@@ -173,24 +133,6 @@ NextStateId <- function() {
 #' @param scriptsToSource a character vector of script file paths to source in the state environment.
 #' @param seed \code{FALSE} (default), \code{TRUE} or a snapshot from \code{\link{BuildStateSnapshot}}.
 #' See the section "Seeded states".
-#' @param globalState \code{NULL} (default) or a state created by \code{InitState()} from a global spec. See the
-#' section "Global state".
-#'
-#' @section Global state:
-#' Inputs that are not specific to a compound or scenario (e.g. a coverage period or a number of doses
-#' shared by all compounds) can be specified in a separate spec, the global spec (typically a second sheet
-#' of the spec workbook, \code{LoadStateSpecification(filename, sheet = "Global")}), and handled by a
-#' state of their own, created once per session with \code{InitState(globalSpec, stateId = ...)}. That
-#' global state works like any other state: default expressions, MIN and MAX, source, reset, info icon,
-#' generated observers, \code{\link{SetReportInput}}, \code{\link{SetReportInputs}}.
-#'
-#' Ordinary states created with \code{globalState = <the global state>} can refer to the inputs of
-#' the global state with \code{GetGlobal(id)} in the expressions of their spec (VALEXPR, DEFAULTVALUENOTE,
-#' MIN, MINNOTE, MAX, MAXNOTE; see \code{\link{LoadStateSpecification}}) and, as \code{globalState}, in the
-#' \code{scriptsToSource}. The expressions are reactive, so a default, a limit or a note follows the global
-#' input. It is an error to create a state from a spec using \code{GetGlobal()} without \code{globalState}.
-#' With \code{seed = TRUE} the snapshot is built against the given global state and cached per set of
-#' global values (see \code{\link{BuildStateSnapshot}}), so seeding works for such states too.
 #'
 #' @section Seeded states:
 #' With \code{seed = TRUE} the new state is not initialised by running the reset, default, min and
@@ -252,13 +194,9 @@ NextStateId <- function() {
 #' @export
 #' @md
 InitState <- function(spec, stateId = "<auto>", listObjects = NULL, FLAG_ignoreNameConflicts = FALSE, scriptsToSource = NULL,
-                      seed = FALSE, globalState = NULL) {
+                      seed = FALSE) {
   spec <- as.data.table(spec) 
   setkey(spec, ID)
-
-  if(is.null(globalState) && SpecUsesGlobalState(spec)) {
-    stop("InitState: the spec uses GetGlobal() in its expressions, but no globalState was passed.")
-  }
   
   tStart1 <- R.utils::System$currentTimeMillis()
   state <- new.env()
@@ -270,9 +208,6 @@ InitState <- function(spec, stateId = "<auto>", listObjects = NULL, FLAG_ignoreN
   if(state$stateId == "<auto>") {
     state$stateId <- NextStateId()
   }
-
-  # The global state (or NULL), also the object the expressions of GetGlobal() refer to
-  state$globalState <- globalState
   
   with(state, {
     # Input specification
@@ -397,8 +332,7 @@ InitState <- function(spec, stateId = "<auto>", listObjects = NULL, FLAG_ignoreN
     snapshot <- if(inherits(seed, "MMVshinyStateSnapshot")) {
       seed
     } else {
-      BuildStateSnapshot(spec, listObjects = listObjects, scriptsToSource = scriptsToSource,
-                         globalState = globalState)
+      BuildStateSnapshot(spec, listObjects = listObjects, scriptsToSource = scriptsToSource)
     }
     if(!is.null(snapshot) && setequal(names(snapshot$validated), shiny::isolate(names(state$event)))) {
       SeedState(state, snapshot)
@@ -1469,188 +1403,175 @@ SetReportInput <- function(state, id, value, flagSynchronous = getOption("MMVshi
   }
 }
 
-#' Set the inputs of a state from a table of an uploaded report
+#' Set the inputs of a state from the rows of a table read from a report
 #'
-#' Applies the rows of a report table with the columns Parameter, Value and Source (the layout of the
-#' "Global inputs" table of the Additional Information sheet of a report) to the matching inputs of a
-#' state, typically the global state (see the section "Global state" of \code{\link{InitState}}).
+#' Applies a table of a report (one row per parameter, with its inputted and, optionally, validated value and
+#' its source) to the matching inputs of a state: the loop that the upload code of the apps writes for
+#' every version of the report layout.
 #'
-#' @param state the state object.
+#' @param state the state object, typically a fresh one (see \code{\link{InitState}}): inputs without a
+#' row keep their default value.
 #' @param table a data.frame with one row per parameter.
-#' @param labelCol,valueCol,sourceCol character strings; the names of the columns of \code{table} with the
-#' report label of the parameter (matched against the REPORTLABEL column of \code{state$spec}), its value and
-#' its source (see below). If \code{table} has no \code{sourceCol} column, all rows are applied with the
-#' source "Report input".
-#' @param applySources character vector. Rows with another source (in particular "Default value") are not
-#' applied, so the default expression of the input stays in effect and keeps following the inputs it
-#' depends on. Default: \code{c("User input", "Report input")}.
+#' @param labelCol,inputtedCol,validatedCol,sourceCol character strings; the names of the columns of
+#' \code{table} with the report label of the parameter (matched against the REPORTLABEL column of
+#' \code{state$spec}), the value the user inputted, the validated value (\code{NULL}: the table has none), and
+#' the source of the value ("Default value", "User input", ...). If \code{table} has no \code{sourceCol}
+#' column, the source is "Report input".
+#' @param labelMap \code{NULL} or a function mapping a character vector of labels of the table to the current
+#' REPORTLABELs of the spec, e.g. for labels of older versions of the report.
 #' @param flagSynchronous logical; whether each input is validated, displayed and its info icon updated
 #' right away (see \code{\link{SetReportInput}}). Default \code{TRUE}.
-#' @param revertOthers logical; whether the inputs of \code{state} that no row applies (rows with another
-#' source, in particular "Default value", rows that are rejected or missing from the table) are set back to
-#' their default value. Default \code{TRUE}: the table replaces the values of an earlier upload.
+#' @param stopOnError logical; if \code{TRUE}, an error while setting an input is raised, as in the
+#' hand-written loops. If \code{FALSE} (default) the row is rejected and the error is returned in the
+#' \code{note} of the result.
 #'
 #' @details
-#' For each applied row, the source of the input becomes the source of the row (so that a report
-#' generated after the upload has the same sources) and the value goes through the normal validation of
-#' the input (MIN, MAX, OUTOFBOUNDS), exactly as if it had been typed. Values are converted according to
-#' the type of the input; a value that cannot be converted is rejected. Rows whose label matches no input of
-#' \code{state} (e.g. the rows of other tables of the same sheet) are ignored. An error while applying a
-#' row rejects that row only.
+#' For each row whose label matches an input of the state (after \code{labelMap}), the value is the inputted
+#' value if it is not all \code{NA}, otherwise the validated value (for a default, equal to the default
+#' value); it is set with the source of the row, as if it had been read from the report by
+#' \code{SetEvent(state, id, "REPORT")}, \code{SetStatus(state, id, reportSource = source)} and
+#' \code{SetReportInput(state, id, value, flagSynchronous)}, and so goes through the normal validation
+#' (MIN, MAX, OUTOFBOUNDS). A value with the source "Default value" stays a default: the input keeps following
+#' the inputs its default depends on. Rows whose label matches no input are ignored.
 #'
-#' Consecutive uploads: with \code{revertOthers = TRUE} the inputs that are not applied by the table (e.g. one
-#' that was set by the previous report and has the source "Default value" in this one) return to their
-#' default, so that after the call the state depends on this table only. If the limits of an input depend on
-#' another input of the table (e.g. a lower threshold that must stay below an upper one), a value rejected or
-#' clamped by the limits in force when it was applied is applied again after the other rows, until nothing
-#' changes (with \code{flagSynchronous = TRUE}), so that the result does not depend on the order of the rows
-#' or on the values of the previous report. A value that stays outside its limits is clamped as when typed,
-#' and says so in the \code{note} of the result.
+#' Values are parsed by the type of the input: numeric inputs from a number or from text with comma separated
+#' numbers (also as \code{c(...)}); checkbox inputs as logical; the other inputs as character. Text is never
+#' evaluated as R code. Rows are applied in the order of the table; if the limit of an input depends on
+#' another input, the table should list that input first (as the spec does), since each value is
+#' validated against the limits in force when it is applied.
 #'
 #' This function should be called within a reactive context (e.g. an observer processing the upload).
 #'
 #' @return invisibly, a data.frame with one row per row of \code{table} with a non-missing label and the columns
-#' \code{label}, \code{id} (\code{NA} if no input matches), \code{status} (one of "applied", "skipped",
-#' "ignored", "rejected") and \code{note}.
+#' \code{label}, \code{id} (\code{NA} if no input matches), \code{status} (one of "applied", "ignored",
+#' "rejected") and \code{note} (the reason for a rejection).
 #'
 #' @examples
 #' spec <- data.table::data.table(
-#'   ID = "N", TYPE = "numeric input", REPORTLABEL = "Number", GUILABEL = "Number", STATUSICON = FALSE,
-#'   VALEXPR = "5", DEFAULTVALUENOTE = NA_character_, MIN = "0", MINNOTE = NA_character_, MAX = "10",
-#'   MAXNOTE = NA_character_, DECDIGITS = 0, OUTOFBOUNDS = "nearest", SCFILTER = NA_character_,
-#'   SCVALUE = NA_character_, ExprVAL = "5", ExprDEFNOTE = "NA_character_", ExprMIN = "0",
-#'   ExprMINNOTE = "NA_character_", ExprMAX = "10", ExprMAXNOTE = "NA_character_")
-#' state <- InitState(spec, stateId = "stateExample")
-#' tbl <- data.frame(Parameter = c("Number", "Other"), Value = c(7, 1), Source = "User input")
-#' shiny::isolate(SetReportInputs(state, tbl, flagSynchronous = FALSE))
+#'   ID = c("Weight", "Regimen"), TYPE = c("numeric input", "text input"),
+#'   REPORTLABEL = c("Weight (kg)", "Regimen"), GUILABEL = c("Weight (kg)", "Regimen"),
+#'   UNIT = c("kg", NA), STATUSICON = FALSE, VALEXPR = NA_character_, DEFAULTVALUENOTE = NA_character_,
+#'   MIN = NA_character_, MINNOTE = NA_character_, MAX = NA_character_, MAXNOTE = NA_character_,
+#'   DECDIGITS = c("1", NA), OUTOFBOUNDS = c("nearest", NA), SCFILTER = NA_character_,
+#'   SCVALUE = NA_character_, ExprVAL = c("70", "'QD'"), ExprDEFNOTE = "NA_character_",
+#'   ExprMIN = c("0", "NA_character_"), ExprMINNOTE = "NA_character_",
+#'   ExprMAX = c("200", "NA_character_"), ExprMAXNOTE = "NA_character_")
+#' shiny::testServer(function(input, output, session) {
+#'   state <- InitState(spec, stateId = "stateExample")
+#' }, {
+#'   tbl <- data.frame(Parameter = c("Weight (kg)", "Regimen", "Something else"),
+#'                     Value = c("65", "BID", "1"), Source = c("User input", "User input", "User input"))
+#'   res <- SetReportInputs(state, tbl, inputtedCol = "Value")
+#'   print(res)
+#'   print(Get(state, "Weight"))
+#' })
+#'
 #' @export
-SetReportInputs <- function(state, table, labelCol = "Parameter", valueCol = "Value", sourceCol = "Source",
-                            applySources = c("User input", "Report input"), flagSynchronous = TRUE,
-                            revertOthers = TRUE) {
+SetReportInputs <- function(state, table, labelCol = "Parameter", inputtedCol = "Inputted",
+                            validatedCol = NULL, sourceCol = "Source", labelMap = NULL,
+                            flagSynchronous = TRUE, stopOnError = FALSE) {
   table <- as.data.frame(table, stringsAsFactors = FALSE)
-  if(!all(c(labelCol, valueCol) %in% names(table))) {
-    stop("SetReportInputs: table must have the columns ", labelCol, " and ", valueCol, ".")
+  needed <- c(labelCol, inputtedCol, validatedCol)
+  if(!all(needed %in% names(table))) {
+    stop("SetReportInputs: table must have the columns ", paste(needed, collapse = ", "), ".")
   }
   inputTypes <- c("numeric input", "text input", "radio input", "select input", "checkbox input")
   spec <- state$spec
   labels <- as.character(table[[labelCol]])
   rows <- which(!is.na(labels) & nzchar(labels))
+  params <- labels[rows]
+  if(!is.null(labelMap)) {
+    params <- as.character(labelMap(params))
+  }
   res <- data.frame(label = labels[rows], id = NA_character_, status = "ignored", note = NA_character_,
                     stringsAsFactors = FALSE)
 
-  # Plan: the rows to apply, with their converted values
-  plan <- list()
+  # The label of each row is matched once, to the inputs of the spec
+  inputRows <- which(spec$TYPE %in% inputTypes)
+  specLabels <- spec$REPORTLABEL[inputRows]
+  specIds <- spec$ID[inputRows]
+  duplicatedLabels <- unique(specLabels[duplicated(specLabels)])
+  idx <- match(params, specLabels)
+  hasSource <- sourceCol %in% names(table)
+
   for(k in seq_along(rows)) {
-    i <- rows[k]
-    ids <- spec[REPORTLABEL == labels[i] & TYPE %in% inputTypes, ID]
-    if(length(ids) == 0) {
+    if(is.na(idx[k])) {
       next
     }
-    if(length(ids) > 1) {
-      res$status[k] <- "rejected"
-      res$note[k] <- paste0("the label matches several inputs: ", paste(ids, collapse = ", "))
-      next
-    }
-    id <- ids
+    id <- specIds[idx[k]]
     res$id[k] <- id
-
-    source <- if(sourceCol %in% names(table)) as.character(table[[sourceCol]][i]) else "Report input"
-    if(is.na(source) || !source %in% applySources) {
-      res$status[k] <- "skipped"
-      res$note[k] <- paste0("source is '", source, "'")
-      next
-    }
-
-    raw <- table[[valueCol]][i]
-    type <- GetType(state, id)
-    value <- if(type == "numeric input") {
-      suppressWarnings(as.numeric(raw))
-    } else if(type == "checkbox input") {
-      as.logical(raw)
-    } else {
-      as.character(raw)
-    }
-    if(length(value) != 1 || is.na(value)) {
+    if(params[k] %in% duplicatedLabels) {
       res$status[k] <- "rejected"
-      res$note[k] <- paste0("value '", raw, "' is missing or not a valid ", type)
+      res$note[k] <- paste0("the label matches several inputs: ", paste(specIds[specLabels == params[k]], collapse = ", "))
       next
     }
-    plan[[length(plan) + 1L]] <- list(k = k, id = id, source = source, value = value)
-  }
-
-  # Inputs that no row applies go back to their default, so that the table replaces the values of an
-  # earlier upload instead of mixing with them (a row with source "Default value" means "the default").
-  if(isTRUE(revertOthers)) {
-    planned <- vapply(plan, function(p) p$id, character(1))
-    for(id in setdiff(spec[TYPE %in% inputTypes, ID], planned)) {
-      if(!identical(GetSource(state, id), "Default value")) {
-        RevertToDefault(state, id)
-      }
+    i <- rows[k]
+    type <- spec$TYPE[inputRows[idx[k]]]
+    source <- if(hasSource) as.character(table[[sourceCol]][i]) else "Report input"
+    if(is.na(source)) {
+      source <- "Report input"
     }
-  }
 
-  apply1 <- function(p) {
-    tryCatch({
-      SetStatus(state, p$id, reportSource = p$source)
-      SetEvent(state, p$id, "REPORT")
-      SetReportInput(state, p$id, p$value, flagSynchronous = flagSynchronous)
-      NULL
-    }, error = function(e) conditionMessage(e))
-  }
-  same <- function(p) {
-    now <- shiny::isolate(Get(state, p$id))
-    attributes(now) <- NULL
-    isTRUE(all.equal(now, p$value, tolerance = 1e-9))
-  }
-
-  for(p in plan) {
-    err <- apply1(p)
-    res$id[p$k] <- p$id
+    err <- tryCatch({
+      inputted <- ParseReportValue(table[[inputtedCol]][i], type)
+      validated <- if(is.null(validatedCol)) inputted else ParseReportValue(table[[validatedCol]][i], type)
+      value <- if(length(inputted) > 0 && !isTRUE(all(is.na(inputted)))) inputted else validated
+      if(length(value) == 0) {
+        "no value"
+      } else {
+        SetStatus(state, id, reportSource = source)
+        SetEvent(state, id, "REPORT")
+        SetReportInput(state, id, value, flagSynchronous = flagSynchronous)
+        NULL
+      }
+    }, error = function(e) {
+      if(isTRUE(stopOnError)) {
+        stop(e)
+      }
+      conditionMessage(e)
+    })
     if(is.null(err)) {
-      res$status[p$k] <- "applied"
+      res$status[k] <- "applied"
     } else {
-      res$status[p$k] <- "rejected"
-      res$note[p$k] <- err
-    }
-  }
-
-  # Limits can depend on other inputs of the table (e.g. a lower threshold below an upper one): a value
-  # validated against the limits of the previous report is applied again until nothing changes, so that
-  # the result does not depend on the order of the rows. Needs the synchronous validation.
-  if(isTRUE(flagSynchronous)) {
-    applied <- Filter(function(p) res$status[p$k] == "applied", plan)
-    previous <- NULL
-    for(pass in seq_along(applied)) {
-      pending <- Filter(function(p) !same(p), applied)
-      current <- vapply(pending, function(p) as.character(shiny::isolate(Get(state, p$id))), character(1))
-      if(length(pending) == 0 || identical(current, previous)) {
-        break
-      }
-      previous <- current
-      for(p in pending) {
-        apply1(p)
-      }
-    }
-    for(p in applied) {
-      if(!same(p)) {
-        res$note[p$k] <- paste0("value ", p$value, " was changed by the validation to ",
-                                shiny::isolate(Get(state, p$id)))
-      }
+      res$status[k] <- "rejected"
+      res$note[k] <- err
     }
   }
 
   invisible(res)
 }
 
-# Set an input back to its default value (source "Default value"), as after a change of its default.
-RevertToDefault <- function(state, id) {
-  SetEvent(state, id, "DEFAULT")
-  validated <- Validate(state, id, "DEFAULT")
-  SetDisplayed(state, id, validated)
-  SetInfoIcon(state, id)
-  SetEvent(state, id, NA_character_)
-  invisible(validated)
+# Parse a value of a report table by the type of the input; never evaluates text as code.
+ParseReportValue <- function(x, type) {
+  if(length(x) != 1) {
+    stop("a table cell should have one value")
+  }
+  if(type == "numeric input") {
+    if(is.numeric(x)) {
+      return(as.numeric(x))
+    }
+    x <- as.character(x)
+    if(is.na(x)) {
+      return(NA_real_)
+    }
+    x <- gsub("^\\s*c\\(|\\)\\s*$", "", x)
+    if(!nzchar(trimws(x))) {
+      return(numeric(0))
+    }
+    parts <- trimws(strsplit(x, ",", fixed = TRUE)[[1]])
+    out <- suppressWarnings(as.numeric(parts))
+    bad <- is.na(out) & !(toupper(parts) %in% c("NA", "NAN"))
+    if(any(bad)) {
+      stop("'", x, "' is not a valid numeric value")
+    }
+    out
+  } else if(type == "checkbox input") {
+    as.logical(as.character(x))
+  } else {
+    as.character(x)
+  }
 }
+
 
 #' Get the reset count for an input parameter id in state
 #' 

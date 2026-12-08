@@ -2,77 +2,87 @@
 % Please edit documentation in R/ProcessState.R
 \name{SetReportInputs}
 \alias{SetReportInputs}
-\title{Set the inputs of a state from a table of an uploaded report}
+\title{Set the inputs of a state from the rows of a table read from a report}
 \usage{
 SetReportInputs(
   state,
   table,
   labelCol = "Parameter",
-  valueCol = "Value",
+  inputtedCol = "Inputted",
+  validatedCol = NULL,
   sourceCol = "Source",
-  applySources = c("User input", "Report input"),
+  labelMap = NULL,
   flagSynchronous = TRUE,
-  revertOthers = TRUE
+  stopOnError = FALSE
 )
 }
 \arguments{
-\item{state}{the state object.}
+\item{state}{the state object, typically a fresh one (see \code{\link{InitState}}): inputs without a
+row keep their default value.}
 
 \item{table}{a data.frame with one row per parameter.}
 
-\item{labelCol, valueCol, sourceCol}{character strings; the names of the columns of \code{table} with the
-report label of the parameter (matched against the REPORTLABEL column of \code{state$spec}), its value and
-its source (see below). If \code{table} has no \code{sourceCol} column, all rows are applied with the
-source "Report input".}
+\item{labelCol, inputtedCol, validatedCol, sourceCol}{character strings; the names of the columns of
+\code{table} with the report label of the parameter (matched against the REPORTLABEL column of
+\code{state$spec}), the value the user inputted, the validated value (\code{NULL}: the table has none), and
+the source of the value ("Default value", "User input", ...). If \code{table} has no \code{sourceCol}
+column, the source is "Report input".}
 
-\item{applySources}{character vector. Rows with another source (in particular "Default value") are not
-applied, so the default expression of the input stays in effect and keeps following the inputs it
-depends on. Default: \code{c("User input", "Report input")}.}
+\item{labelMap}{\code{NULL} or a function mapping a character vector of labels of the table to the current
+REPORTLABELs of the spec, e.g. for labels of older versions of the report.}
 
 \item{flagSynchronous}{logical; whether each input is validated, displayed and its info icon updated
 right away (see \code{\link{SetReportInput}}). Default \code{TRUE}.}
 
-\item{revertOthers}{logical; whether the inputs of \code{state} that no row applies (rows with another
-source, in particular "Default value", rows that are rejected or missing from the table) are set back to
-their default value. Default \code{TRUE}: the table replaces the values of an earlier upload.}
+\item{stopOnError}{logical; if \code{TRUE}, an error while setting an input is raised, as in the
+hand-written loops. If \code{FALSE} (default) the row is rejected and the error is returned in the
+\code{note} of the result.}
 }
 \value{
 invisibly, a data.frame with one row per row of \code{table} with a non-missing label and the columns
-\code{label}, \code{id} (\code{NA} if no input matches), \code{status} (one of "applied", "skipped",
-"ignored", "rejected") and \code{note}.
+\code{label}, \code{id} (\code{NA} if no input matches), \code{status} (one of "applied", "ignored",
+"rejected") and \code{note} (the reason for a rejection).
 }
 \description{
-Applies the rows of a report table with the columns Parameter, Value and Source (the layout of the
-"Global inputs" table of the Additional Information sheet of a report) to the matching inputs of a
-state, typically the global state (see the section "Global state" of \code{\link{InitState}}).
+Applies a table of a report (one row per parameter, with its inputted and, optionally, validated value and
+its source) to the matching inputs of a state: the loop that the upload code of the apps writes for
+every version of the report layout.
 }
 \details{
-For each applied row, the source of the input becomes the source of the row (so that a report
-generated after the upload has the same sources) and the value goes through the normal validation of
-the input (MIN, MAX, OUTOFBOUNDS), exactly as if it had been typed. Values are converted according to
-the type of the input; a value that cannot be converted is rejected. Rows whose label matches no input of
-\code{state} (e.g. the rows of other tables of the same sheet) are ignored. An error while applying a
-row rejects that row only.
+For each row whose label matches an input of the state (after \code{labelMap}), the value is the inputted
+value if it is not all \code{NA}, otherwise the validated value (for a default, equal to the default
+value); it is set with the source of the row, as if it had been read from the report by
+\code{SetEvent(state, id, "REPORT")}, \code{SetStatus(state, id, reportSource = source)} and
+\code{SetReportInput(state, id, value, flagSynchronous)}, and so goes through the normal validation
+(MIN, MAX, OUTOFBOUNDS). A value with the source "Default value" stays a default: the input keeps following
+the inputs its default depends on. Rows whose label matches no input are ignored.
 
-Consecutive uploads: with \code{revertOthers = TRUE} the inputs that are not applied by the table (e.g. one
-that was set by the previous report and has the source "Default value" in this one) return to their
-default, so that after the call the state depends on this table only. If the limits of an input depend on
-another input of the table (e.g. a lower threshold that must stay below an upper one), a value rejected or
-clamped by the limits in force when it was applied is applied again after the other rows, until nothing
-changes (with \code{flagSynchronous = TRUE}), so that the result does not depend on the order of the rows
-or on the values of the previous report. A value that stays outside its limits is clamped as when typed,
-and says so in the \code{note} of the result.
+Values are parsed by the type of the input: numeric inputs from a number or from text with comma separated
+numbers (also as \code{c(...)}); checkbox inputs as logical; the other inputs as character. Text is never
+evaluated as R code. Rows are applied in the order of the table; if the limit of an input depends on
+another input, the table should list that input first (as the spec does), since each value is
+validated against the limits in force when it is applied.
 
 This function should be called within a reactive context (e.g. an observer processing the upload).
 }
 \examples{
 spec <- data.table::data.table(
-  ID = "N", TYPE = "numeric input", REPORTLABEL = "Number", GUILABEL = "Number", STATUSICON = FALSE,
-  VALEXPR = "5", DEFAULTVALUENOTE = NA_character_, MIN = "0", MINNOTE = NA_character_, MAX = "10",
-  MAXNOTE = NA_character_, DECDIGITS = 0, OUTOFBOUNDS = "nearest", SCFILTER = NA_character_,
-  SCVALUE = NA_character_, ExprVAL = "5", ExprDEFNOTE = "NA_character_", ExprMIN = "0",
-  ExprMINNOTE = "NA_character_", ExprMAX = "10", ExprMAXNOTE = "NA_character_")
-state <- InitState(spec, stateId = "stateExample")
-tbl <- data.frame(Parameter = c("Number", "Other"), Value = c(7, 1), Source = "User input")
-shiny::isolate(SetReportInputs(state, tbl, flagSynchronous = FALSE))
+  ID = c("Weight", "Regimen"), TYPE = c("numeric input", "text input"),
+  REPORTLABEL = c("Weight (kg)", "Regimen"), GUILABEL = c("Weight (kg)", "Regimen"),
+  UNIT = c("kg", NA), STATUSICON = FALSE, VALEXPR = NA_character_, DEFAULTVALUENOTE = NA_character_,
+  MIN = NA_character_, MINNOTE = NA_character_, MAX = NA_character_, MAXNOTE = NA_character_,
+  DECDIGITS = c("1", NA), OUTOFBOUNDS = c("nearest", NA), SCFILTER = NA_character_,
+  SCVALUE = NA_character_, ExprVAL = c("70", "'QD'"), ExprDEFNOTE = "NA_character_",
+  ExprMIN = c("0", "NA_character_"), ExprMINNOTE = "NA_character_",
+  ExprMAX = c("200", "NA_character_"), ExprMAXNOTE = "NA_character_")
+shiny::testServer(function(input, output, session) {
+  state <- InitState(spec, stateId = "stateExample")
+}, {
+  tbl <- data.frame(Parameter = c("Weight (kg)", "Regimen", "Something else"),
+                    Value = c("65", "BID", "1"), Source = c("User input", "User input", "User input"))
+  res <- SetReportInputs(state, tbl, inputtedCol = "Value")
+  print(res)
+  print(Get(state, "Weight"))
+})
+
 }

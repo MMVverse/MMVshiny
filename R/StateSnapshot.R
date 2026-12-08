@@ -165,8 +165,7 @@ CanonicalSpecForKey <- function(spec) {
 # no data; the other elements - e.g. input, a Java parser - are supplied live to every state
 # by InitState(), with values right for the new session/process, and never stored in a snapshot),
 # and the versions of the packages the state computation depends on.
-StateSnapshotKey <- function(spec, listObjects = NULL, scriptsToSource = NULL, keyExtra = NULL,
-                             globalState = NULL) {
+StateSnapshotKey <- function(spec, listObjects = NULL, scriptsToSource = NULL, keyExtra = NULL) {
   scriptText <- lapply(scriptsToSource, function(f) if(file.exists(f)) readLines(f, warn = FALSE) else NA_character_)
   plainObjects <- Filter(function(x) IsPlainData(x) && length(x) > 0, listObjects)
   pkgs <- c("MMVshiny", "shiny", "SafeShiny")
@@ -174,21 +173,7 @@ StateSnapshotKey <- function(spec, listObjects = NULL, scriptsToSource = NULL, k
     tryCatch(as.character(utils::packageVersion(p)), error = function(e) NA_character_)
   }, character(1))
   digest::digest(list(CanonicalSpecForKey(spec), scriptText, names(listObjects), plainObjects,
-                      pkgVersions, keyExtra, GlobalStateKeyPart(globalState)))
-}
-
-# The part of the snapshot key that depends on the global state (NULL without one): its spec and
-# the validated value and source of each of its inputs, read in isolate().
-GlobalStateKeyPart <- function(globalState) {
-  if(is.null(globalState)) {
-    return(NULL)
-  }
-  ids <- globalState$spec$ID
-  shiny::isolate(list(
-    CanonicalSpecForKey(globalState$spec),
-    lapply(ids, function(id) {
-      list(id, globalState$validated[[id]], globalState$status[[id]]$source)
-    })))
+                      pkgVersions, keyExtra))
 }
 
 # On-disk cache ----
@@ -296,31 +281,17 @@ PruneSnapshotCacheDir <- function(dir) {
 #' @param keyExtra any R object included in the cache key, e.g. file modification times of
 #' data files read by \code{scriptsToSource}, so that changing them invalidates the snapshot.
 #' @param maxFlush integer; maximum number of reactive flushes to wait for the state to settle.
-#' @param globalState \code{NULL} (default) or the global state (see the section "Global state" of
-#' \code{\link{InitState}}) the state is built against; required if the spec uses \code{GetGlobal()}.
-#' The global state is only read, in \code{isolate()}. Its spec and the validated values and sources of
-#' its inputs are part of the cache key, so a snapshot is only used for a state created with the same
-#' global values, and a new snapshot is built for each set of global values met (e.g. the defaults, or the
-#' values of an uploaded report); a global change after seeding is handled by the guards of the
-#' observers like any other change.
 #'
 #' @return a \code{MMVshinyStateSnapshot} (see \code{\link{ExtractStateSnapshot}}), or \code{NULL}
-#' with a message, without building anything, if the spec uses \code{GetGlobal()} and no
-#' \code{globalState} is passed, or \code{NULL} with a warning if the state does not reach a fixed point within \code{maxFlush} flushes
+#' with a warning if the state does not reach a fixed point within \code{maxFlush} flushes
 #' or its construction fails - callers then fall back to the live path.
 #'
 #' @seealso \code{\link{InitState}}, \code{\link{ClearStateSnapshotCache}}
 #' @export
 BuildStateSnapshot <- function(spec, listObjects = NULL, scriptsToSource = NULL, keyExtra = NULL,
-                               maxFlush = 10L, globalState = NULL) {
+                               maxFlush = 10L) {
   spec <- as.data.table(spec)
-  if(is.null(globalState) && SpecUsesGlobalState(spec)) {
-    # The state cannot be built without the global state: no snapshot, the callers initialise
-    # the state the live way.
-    message("BuildStateSnapshot: the spec uses GetGlobal() but no globalState was passed; no snapshot is built.")
-    return(NULL)
-  }
-  key <- StateSnapshotKey(spec, listObjects, scriptsToSource, keyExtra, globalState)
+  key <- StateSnapshotKey(spec, listObjects, scriptsToSource, keyExtra)
   if(!is.null(snapshotCache[[key]])) {
     return(snapshotCache[[key]])
   }
@@ -338,7 +309,7 @@ BuildStateSnapshot <- function(spec, listObjects = NULL, scriptsToSource = NULL,
     on.exit(try(session$close(), silent = TRUE), add = TRUE)
     state <- shiny::withReactiveDomain(session, {
       InitState(spec, stateId = "snapshotBuild", listObjects = listObjects,
-                scriptsToSource = scriptsToSource, seed = FALSE, globalState = globalState)
+                scriptsToSource = scriptsToSource, seed = FALSE)
     })
     previous <- NULL
     for(i in seq_len(maxFlush)) {

@@ -5,11 +5,11 @@
 \title{Read input specification file and add columns with reactive expressions
 for MIN, MAX, DEFAULT, MINNOTE, MAXNOTE and DEFNOTE.}
 \usage{
-LoadStateSpecification(filename, sheet = 1L, globalSheet = NULL)
+LoadStateSpecification(filename, sheet = 1L)
 }
 \arguments{
 \item{filename}{a character string indicating an xlsx file specifying input parameter
-specification. It is expected that the sheet read contains at least the following columns:
+specification. It is expected that the file contains at least the following columns:
 \itemize{
 \item ID: This column is used to identify each input parameter in the spec.
 \item TYPE: a character string column defining the type of the input.
@@ -28,13 +28,9 @@ column, but only for rows where the type is "numeric input".
 expression column, but only for rows where the type is "numeric input".
 }}
 
-\item{sheet}{the sheet of \code{filename} to read: a name or a position (default: the first sheet).
-The global spec of an app with global inputs (see \code{\link{InitState}}) is typically stored in a
-second sheet, e.g. \code{sheet = "Global"}.}
-
-\item{globalSheet}{\code{NULL} (default) or the name or position of the sheet of \code{filename}
-holding the global spec. Only needed if expressions of this spec use \code{GetGlobal(id)}: the
-ids in these expressions are then checked against the ID column of that sheet.}
+\item{sheet}{the sheet of the workbook to read: a name or a number (default: the first sheet). A workbook
+can hold several specs on different sheets, e.g. one for the inputs of each compound and one for
+inputs shared by all compounds (see the package vignette).}
 }
 \value{
 a data.table representing the input specification data with added columns
@@ -54,12 +50,3 @@ in reactive({}) and assigning them to new columns in the spec data table. The na
 of these new columns are ExprVAL, ExprDEFNOTE, ExprMIN, ExprMINNOTE, ExprMAX,
 and ExprMAXNOTE.
 }
-\section{Expressions}{
-
-In the expression columns, \code{Get(id)} refers to the value of input \code{id} of the same state
-and is replaced by \code{state\%>\%Get('id')}. \code{GetGlobal(id)} refers to the value of input
-\code{id} of the global state passed as \code{globalState} to \code{\link{InitState}} and is replaced by
-\code{globalState\%>\%Get('id')}. A global spec cannot use \code{GetGlobal()}. Specs not using
-\code{GetGlobal()} are processed exactly as before.
-}
-

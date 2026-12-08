@@ -10,8 +10,7 @@ InitState(
   listObjects = NULL,
   FLAG_ignoreNameConflicts = FALSE,
   scriptsToSource = NULL,
-  seed = FALSE,
-  globalState = NULL
+  seed = FALSE
 )
 }
 \arguments{
@@ -32,9 +31,6 @@ listObjects and the names created internally during state initialization.}
 
 \item{seed}{\code{FALSE} (default), \code{TRUE} or a snapshot from \code{\link{BuildStateSnapshot}}.
 See the section "Seeded states".}
-
-\item{globalState}{\code{NULL} (default) or a state created by \code{InitState()} from a global spec. See the
-section "Global state".}
 }
 \value{
 an initialized state environment containing the following objects (created in this order):
@@ -78,24 +74,6 @@ column of spec
 \description{
 Initialize state object based on a parameter specification
 }
-\section{Global state}{
-
-Inputs that are not specific to a compound or scenario (e.g. a coverage period or a number of doses
-shared by all compounds) can be specified in a separate spec, the global spec (typically a second sheet
-of the spec workbook, \code{LoadStateSpecification(filename, sheet = "Global")}), and handled by a
-state of their own, created once per session with \code{InitState(globalSpec, stateId = ...)}. That
-global state works like any other state: default expressions, MIN and MAX, source, reset, info icon,
-generated observers, \code{\link{SetReportInput}}, \code{\link{SetReportInputs}}.
-
-Ordinary states created with \code{globalState = <the global state>} can refer to the inputs of
-the global state with \code{GetGlobal(id)} in the expressions of their spec (VALEXPR, DEFAULTVALUENOTE,
-MIN, MINNOTE, MAX, MAXNOTE; see \code{\link{LoadStateSpecification}}) and, as \code{globalState}, in the
-\code{scriptsToSource}. The expressions are reactive, so a default, a limit or a note follows the global
-input. It is an error to create a state from a spec using \code{GetGlobal()} without \code{globalState}.
-With \code{seed = TRUE} the snapshot is built against the given global state and cached per set of
-global values (see \code{\link{BuildStateSnapshot}}), so seeding works for such states too.
-}
-
 \section{Seeded states}{
 
 With \code{seed = TRUE} the new state is not initialised by running the reset, default, min and

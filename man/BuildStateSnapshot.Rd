@@ -9,8 +9,7 @@ BuildStateSnapshot(
   listObjects = NULL,
   scriptsToSource = NULL,
   keyExtra = NULL,
-  maxFlush = 10L,
-  globalState = NULL
+  maxFlush = 10L
 )
 }
 \arguments{
@@ -24,19 +23,10 @@ BuildStateSnapshot(
 data files read by \code{scriptsToSource}, so that changing them invalidates the snapshot.}
 
 \item{maxFlush}{integer; maximum number of reactive flushes to wait for the state to settle.}
-
-\item{globalState}{\code{NULL} (default) or the global state (see the section "Global state" of
-\code{\link{InitState}}) the state is built against; required if the spec uses \code{GetGlobal()}.
-The global state is only read, in \code{isolate()}. Its spec and the validated values and sources of
-its inputs are part of the cache key, so a snapshot is only used for a state created with the same
-global values, and a new snapshot is built for each set of global values met (e.g. the defaults, or the
-values of an uploaded report); a global change after seeding is handled by the guards of the
-observers like any other change.}
 }
 \value{
 a \code{MMVshinyStateSnapshot} (see \code{\link{ExtractStateSnapshot}}), or \code{NULL}
-with a message, without building anything, if the spec uses \code{GetGlobal()} and no
-\code{globalState} is passed, or \code{NULL} with a warning if the state does not reach a fixed point within \code{maxFlush} flushes
+with a warning if the state does not reach a fixed point within \code{maxFlush} flushes
 or its construction fails - callers then fall back to the live path.
 }
 \description{
