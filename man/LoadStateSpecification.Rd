@@ -5,7 +5,7 @@
 \title{Read input specification file and add columns with reactive expressions
 for MIN, MAX, DEFAULT, MINNOTE, MAXNOTE and DEFNOTE.}
 \usage{
-LoadStateSpecification(filename)
+LoadStateSpecification(filename, sheet = 1L)
 }
 \arguments{
 \item{filename}{a character string indicating an xlsx file specifying input parameter
@@ -27,6 +27,10 @@ column, but only for rows where the type is "numeric input".
 \item MAXNOTE: This column is used in the creation of the ExprMAXNOTE reactive
 expression column, but only for rows where the type is "numeric input".
 }}
+
+\item{sheet}{the sheet of the workbook to read: a name or a number (default: the first sheet). A workbook
+can hold several specs on different sheets, e.g. one for the inputs of each compound and one for
+inputs shared by all compounds (see the package vignette).}
 }
 \value{
 a data.table representing the input specification data with added columns

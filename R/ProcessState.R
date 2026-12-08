@@ -31,6 +31,10 @@
 #'   - MAXNOTE: This column is used in the creation of the ExprMAXNOTE reactive 
 #' expression column, but only for rows where the type is "numeric input". 
 #'  
+#' @param sheet the sheet of the workbook to read: a name or a number (default: the first sheet). A workbook
+#' can hold several specs on different sheets, e.g. one for the inputs of each compound and one for
+#' inputs shared by all compounds (see the package vignette).
+#'
 #' @return a data.table representing the input specification data with added columns
 #' ExprVAL, ExprDEFNOTE, ExprMIN, ExprMINNOTE, ExprMAX, and ExprMAXNOTE. An
 #' error is thrown if some of the IDs are duplicated. 
@@ -42,8 +46,8 @@
 #' @importFrom shiny reactiveVal
 #' @importFrom shiny reactiveValues
 #' @export  
-LoadStateSpecification <- function(filename) {
-  spec <- as.data.table(read_excel(filename))
+LoadStateSpecification <- function(filename, sheet = 1L) {
+  spec <- as.data.table(read_excel(filename, sheet = sheet))
   spec <- normalize_newlines(spec)
   
   # Replace 'Get(' with 'state%>%Get(' in R-code columns of spec
@@ -543,6 +547,23 @@ ProcessDefaultChangedEvent <- function(s, id) {
   } 
 }
 
+# After a change of the limits the validated value can differ from what the GUI field shows
+# (e.g. clamped to the new MAX): update the displayed value, so that the field and the model agree
+# (and a user entry equal to the stale displayed value is not ignored by ProcessGuiInputEvent()).
+RefreshDisplayedIfChanged <- function(s, id, validated) {
+  type <- GetType(s, id)
+  shown <- shiny::isolate(GetDisplayed(s, id))
+  v <- validated
+  attributes(v) <- NULL
+  if(type == "numeric input") {
+    v <- round(v, GetDecDigits(s, id))
+  }
+  if(length(shown) == 0 || !identical(as.vector(shown), as.vector(v))) {
+    SetDisplayed(s, id, validated)
+  }
+  invisible(NULL)
+}
+
 #' Validate the current value of an input parameter after its MIN has changed and
 #' update the info icon
 #' 
@@ -564,6 +585,7 @@ ProcessMinChangedEvent <- function(s, id) {
   
   s%>%SetEvent(id, "MIN")
   validated <- s%>%Validate(id, "MIN")
+  s%>%RefreshDisplayedIfChanged(id, validated)
   s%>%SetInfoIcon(id)
   s%>%SetEvent(id, currentEvent)
   
@@ -592,6 +614,7 @@ ProcessMaxChangedEvent <- function(s, id) {
   currentEvent <- s%>%GetEvent(id)
   s%>%SetEvent(id, "MAX")
   validated <- s%>%Validate(id, "MAX")
+  s%>%RefreshDisplayedIfChanged(id, validated)
   s%>%SetInfoIcon(id)
   # Restore the current event
   s%>%SetEvent(id, currentEvent)
@@ -1379,6 +1402,176 @@ SetReportInput <- function(state, id, value, flagSynchronous = getOption("MMVshi
     ProcessReportInputEvent(state, id)
   }
 }
+
+#' Set the inputs of a state from the rows of a table read from a report
+#'
+#' Applies a table of a report (one row per parameter, with its inputted and, optionally, validated value and
+#' its source) to the matching inputs of a state: the loop that the upload code of the apps writes for
+#' every version of the report layout.
+#'
+#' @param state the state object, typically a fresh one (see \code{\link{InitState}}): inputs without a
+#' row keep their default value.
+#' @param table a data.frame with one row per parameter.
+#' @param labelCol,inputtedCol,validatedCol,sourceCol character strings; the names of the columns of
+#' \code{table} with the report label of the parameter (matched against the REPORTLABEL column of
+#' \code{state$spec}), the value the user inputted, the validated value (\code{NULL}: the table has none), and
+#' the source of the value ("Default value", "User input", ...). If \code{table} has no \code{sourceCol}
+#' column, the source is "Report input".
+#' @param labelMap \code{NULL} or a function mapping a character vector of labels of the table to the current
+#' REPORTLABELs of the spec, e.g. for labels of older versions of the report.
+#' @param flagSynchronous logical; whether each input is validated, displayed and its info icon updated
+#' right away (see \code{\link{SetReportInput}}). Default \code{TRUE}.
+#' @param stopOnError logical; if \code{TRUE}, an error while setting an input is raised, as in the
+#' hand-written loops. If \code{FALSE} (default) the row is rejected and the error is returned in the
+#' \code{note} of the result.
+#'
+#' @details
+#' For each row whose label matches an input of the state (after \code{labelMap}), the value is the inputted
+#' value if it is not all \code{NA}, otherwise the validated value (for a default, equal to the default
+#' value); it is set with the source of the row, as if it had been read from the report by
+#' \code{SetEvent(state, id, "REPORT")}, \code{SetStatus(state, id, reportSource = source)} and
+#' \code{SetReportInput(state, id, value, flagSynchronous)}, and so goes through the normal validation
+#' (MIN, MAX, OUTOFBOUNDS). A value with the source "Default value" stays a default: the input keeps following
+#' the inputs its default depends on. Rows whose label matches no input are ignored.
+#'
+#' Values are parsed by the type of the input: numeric inputs from a number or from text with comma separated
+#' numbers (also as \code{c(...)}); checkbox inputs as logical; the other inputs as character. Text is never
+#' evaluated as R code. Rows are applied in the order of the table; if the limit of an input depends on
+#' another input, the table should list that input first (as the spec does), since each value is
+#' validated against the limits in force when it is applied.
+#'
+#' This function should be called within a reactive context (e.g. an observer processing the upload).
+#'
+#' @return invisibly, a data.frame with one row per row of \code{table} with a non-missing label and the columns
+#' \code{label}, \code{id} (\code{NA} if no input matches), \code{status} (one of "applied", "ignored",
+#' "rejected") and \code{note} (the reason for a rejection).
+#'
+#' @examples
+#' spec <- data.table::data.table(
+#'   ID = c("Weight", "Regimen"), TYPE = c("numeric input", "text input"),
+#'   REPORTLABEL = c("Weight (kg)", "Regimen"), GUILABEL = c("Weight (kg)", "Regimen"),
+#'   UNIT = c("kg", NA), STATUSICON = FALSE, VALEXPR = NA_character_, DEFAULTVALUENOTE = NA_character_,
+#'   MIN = NA_character_, MINNOTE = NA_character_, MAX = NA_character_, MAXNOTE = NA_character_,
+#'   DECDIGITS = c("1", NA), OUTOFBOUNDS = c("nearest", NA), SCFILTER = NA_character_,
+#'   SCVALUE = NA_character_, ExprVAL = c("70", "'QD'"), ExprDEFNOTE = "NA_character_",
+#'   ExprMIN = c("0", "NA_character_"), ExprMINNOTE = "NA_character_",
+#'   ExprMAX = c("200", "NA_character_"), ExprMAXNOTE = "NA_character_")
+#' shiny::testServer(function(input, output, session) {
+#'   state <- InitState(spec, stateId = "stateExample")
+#' }, {
+#'   tbl <- data.frame(Parameter = c("Weight (kg)", "Regimen", "Something else"),
+#'                     Value = c("65", "BID", "1"), Source = c("User input", "User input", "User input"))
+#'   res <- SetReportInputs(state, tbl, inputtedCol = "Value")
+#'   print(res)
+#'   print(Get(state, "Weight"))
+#' })
+#'
+#' @export
+SetReportInputs <- function(state, table, labelCol = "Parameter", inputtedCol = "Inputted",
+                            validatedCol = NULL, sourceCol = "Source", labelMap = NULL,
+                            flagSynchronous = TRUE, stopOnError = FALSE) {
+  table <- as.data.frame(table, stringsAsFactors = FALSE)
+  needed <- c(labelCol, inputtedCol, validatedCol)
+  if(!all(needed %in% names(table))) {
+    stop("SetReportInputs: table must have the columns ", paste(needed, collapse = ", "), ".")
+  }
+  inputTypes <- c("numeric input", "text input", "radio input", "select input", "checkbox input")
+  spec <- state$spec
+  labels <- as.character(table[[labelCol]])
+  rows <- which(!is.na(labels) & nzchar(labels))
+  params <- labels[rows]
+  if(!is.null(labelMap)) {
+    params <- as.character(labelMap(params))
+  }
+  res <- data.frame(label = labels[rows], id = NA_character_, status = "ignored", note = NA_character_,
+                    stringsAsFactors = FALSE)
+
+  # The label of each row is matched once, to the inputs of the spec
+  inputRows <- which(spec$TYPE %in% inputTypes)
+  specLabels <- spec$REPORTLABEL[inputRows]
+  specIds <- spec$ID[inputRows]
+  duplicatedLabels <- unique(specLabels[duplicated(specLabels)])
+  idx <- match(params, specLabels)
+  hasSource <- sourceCol %in% names(table)
+
+  for(k in seq_along(rows)) {
+    if(is.na(idx[k])) {
+      next
+    }
+    id <- specIds[idx[k]]
+    res$id[k] <- id
+    if(params[k] %in% duplicatedLabels) {
+      res$status[k] <- "rejected"
+      res$note[k] <- paste0("the label matches several inputs: ", paste(specIds[specLabels == params[k]], collapse = ", "))
+      next
+    }
+    i <- rows[k]
+    type <- spec$TYPE[inputRows[idx[k]]]
+    source <- if(hasSource) as.character(table[[sourceCol]][i]) else "Report input"
+    if(is.na(source)) {
+      source <- "Report input"
+    }
+
+    err <- tryCatch({
+      inputted <- ParseReportValue(table[[inputtedCol]][i], type)
+      validated <- if(is.null(validatedCol)) inputted else ParseReportValue(table[[validatedCol]][i], type)
+      value <- if(length(inputted) > 0 && !isTRUE(all(is.na(inputted)))) inputted else validated
+      if(length(value) == 0) {
+        "no value"
+      } else {
+        SetStatus(state, id, reportSource = source)
+        SetEvent(state, id, "REPORT")
+        SetReportInput(state, id, value, flagSynchronous = flagSynchronous)
+        NULL
+      }
+    }, error = function(e) {
+      if(isTRUE(stopOnError)) {
+        stop(e)
+      }
+      conditionMessage(e)
+    })
+    if(is.null(err)) {
+      res$status[k] <- "applied"
+    } else {
+      res$status[k] <- "rejected"
+      res$note[k] <- err
+    }
+  }
+
+  invisible(res)
+}
+
+# Parse a value of a report table by the type of the input; never evaluates text as code.
+ParseReportValue <- function(x, type) {
+  if(length(x) != 1) {
+    stop("a table cell should have one value")
+  }
+  if(type == "numeric input") {
+    if(is.numeric(x)) {
+      return(as.numeric(x))
+    }
+    x <- as.character(x)
+    if(is.na(x)) {
+      return(NA_real_)
+    }
+    x <- gsub("^\\s*c\\(|\\)\\s*$", "", x)
+    if(!nzchar(trimws(x))) {
+      return(numeric(0))
+    }
+    parts <- trimws(strsplit(x, ",", fixed = TRUE)[[1]])
+    out <- suppressWarnings(as.numeric(parts))
+    bad <- is.na(out) & !(toupper(parts) %in% c("NA", "NAN"))
+    if(any(bad)) {
+      stop("'", x, "' is not a valid numeric value")
+    }
+    out
+  } else if(type == "checkbox input") {
+    as.logical(as.character(x))
+  } else {
+    as.character(x)
+  }
+}
+
 
 #' Get the reset count for an input parameter id in state
 #' 
