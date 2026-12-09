@@ -11,6 +11,10 @@
 
 ---
 
+## Security bug-fix: neutral wording in NEWS, documentation and tests [RESOLVED]
+
+[Issue #42](https://github.com/MMVverse/MMVshiny/issues/42) | assignee: venelin | 2026-12-09 | resolved 2026-12-09 in v1.10.1 (PR #43)
+
 ## Global-scope inputs via a state pointer; SetReportInputs() [RESOLVED]
 
 [Issue #38](https://github.com/MMVverse/MMVshiny/issues/38) | assignee: venelin | 2026-12-04 | resolved 2026-12-08 in v1.10.0 (PR #39)
