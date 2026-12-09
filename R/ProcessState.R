@@ -1435,8 +1435,7 @@ SetReportInput <- function(state, id, value, flagSynchronous = getOption("MMVshi
 #' the inputs its default depends on. Rows whose label matches no input are ignored.
 #'
 #' Values are parsed by the type of the input: numeric inputs from a number or from text with comma separated
-#' numbers (also as \code{c(...)}); checkbox inputs as logical; the other inputs as character. Text is never
-#' evaluated as R code. Rows are applied in the order of the table; if the limit of an input depends on
+#' numbers (also as \code{c(...)}); checkbox inputs as logical; the other inputs as character. Rows are applied in the order of the table; if the limit of an input depends on
 #' another input, the table should list that input first (as the spec does), since each value is
 #' validated against the limits in force when it is applied.
 #'
@@ -1541,7 +1540,7 @@ SetReportInputs <- function(state, table, labelCol = "Parameter", inputtedCol = 
   invisible(res)
 }
 
-# Parse a value of a report table by the type of the input; never evaluates text as code.
+# Parse a value of a report table by the type of the input.
 ParseReportValue <- function(x, type) {
   if(length(x) != 1) {
     stop("a table cell should have one value")

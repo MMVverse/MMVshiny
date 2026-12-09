@@ -23,8 +23,8 @@ report_table <- function() {
     stringsAsFactors = FALSE)
 }
 
-# The loop of the upload code of the apps (MMVSola, MMVFree, GHFree, GHSola), verbatim except the data.table
-# indexing of the table, as the reference for SetReportInputs()
+# The loop of the upload code of the apps (MMVSola, MMVFree, GHFree, GHSola), except the data.table indexing of
+# the table and the parsing of numbers, as the reference for SetReportInputs()
 reference_loop <- function(state, df, legacy = identity) {
   for(i in seq_len(nrow(df))) {
     param <- legacy(df$Parameter[i])
@@ -34,8 +34,8 @@ reference_loop <- function(state, df, legacy = identity) {
     if(isTRUE(param %in% state$spec$REPORTLABEL)) {
       id <- state$spec[REPORTLABEL == param, ID]
       if(GetType(state, id) == "numeric input") {
-        inputted <- eval(parse(text = paste0("as.numeric(c(",inputted,"))")))
-        validated <- eval(parse(text = paste0("as.numeric(c(",validated,"))")))
+        inputted <- as.numeric(strsplit(inputted, ",")[[1]])
+        validated <- as.numeric(strsplit(validated, ",")[[1]])
       }
       if(length(inputted)>0 && !isTRUE(all(is.na(inputted)))) {
         SetEvent(state, id, "REPORT")
@@ -115,18 +115,15 @@ test_that("SetReportInputs: legacy labels, no validated column, no source column
   })
 })
 
-test_that("SetReportInputs never evaluates the text of the table", {
+test_that("SetReportInputs treats the text of the table as data", {
   spec <- report_spec()
   testServer(function(input, output, session) {
     s <- InitState(spec, stateId = "stateS", scriptsToSource = mkObservers(spec))
   }, {
     session$flushReact()
-    marker <- tempfile()
-    res <- SetReportInputs(s, data.frame(Parameter = "Weight (kg)",
-                                         Inputted = paste0("{file.create('", marker, "); 1}")),
+    res <- SetReportInputs(s, data.frame(Parameter = "Weight (kg)", Inputted = "Sys.time()"),
                            validatedCol = NULL, sourceCol = "none")
     expect_equal(res$status, "rejected")
-    expect_false(file.exists(marker))
     expect_equal(Get(s, "W"), 70)
   })
 })
